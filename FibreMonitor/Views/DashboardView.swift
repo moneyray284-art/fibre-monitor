@@ -217,6 +217,16 @@ private struct RouterHeaderCard: View {
                 secondary: heroSecondary,
                 isDark: colorScheme == .dark
             )
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(
+                activePalette.backgroundSecondary.opacity(colorScheme == .dark ? 0.28 : 0.48),
+                in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+            )
+            .overlay {
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .stroke(heroPrimary.opacity(colorScheme == .dark ? 0.08 : 0.07), lineWidth: 0.8)
+            }
             Rectangle()
                 .fill(heroPrimary.opacity(0.13))
                 .frame(height: 0.5)
@@ -287,16 +297,52 @@ private struct RouterHeaderCard: View {
         let shape = RoundedRectangle(cornerRadius: 24, style: .continuous)
         switch surfaceStyle {
         case .cleanSolid:
-            shape.fill(surfaceBase.opacity(0.92))
+            ZStack {
+                shape.fill(surfaceBase.opacity(0.92))
+                shape.fill(
+                    LinearGradient(
+                        colors: [
+                            activeAccent.opacity(colorScheme == .dark ? 0.10 : 0.07),
+                            activeAccent.opacity(0.02),
+                            .clear
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+            }
         case .frosted:
             ZStack {
                 shape.fill(.ultraThinMaterial)
                 shape.fill(surfaceBase.opacity(colorScheme == .light ? 0.80 : 0.74))
+                shape.fill(
+                    RadialGradient(
+                        colors: [
+                            activeAccent.opacity(colorScheme == .dark ? 0.13 : 0.09),
+                            .clear
+                        ],
+                        center: .topLeading,
+                        startRadius: 4,
+                        endRadius: 180
+                    )
+                )
             }
         case .liquidGlass:
             ZStack {
                 shape.fill(.regularMaterial)
                 shape.fill(surfaceBase.opacity(colorScheme == .light ? 0.72 : 0.60))
+                shape.fill(
+                    RadialGradient(
+                        colors: [
+                            activeAccent.opacity(colorScheme == .dark ? 0.16 : 0.12),
+                            activeAccent.opacity(0.02),
+                            .clear
+                        ],
+                        center: .topLeading,
+                        startRadius: 8,
+                        endRadius: 210
+                    )
+                )
                 shape.fill(LinearGradient(
                     stops: colorScheme == .light
                         ? [
@@ -349,13 +395,31 @@ private struct RouterHeaderCard: View {
                 foreground: heroPrimary,
                 isDark: colorScheme == .dark
             )
-            .frame(width: 70, height: 70)
+            .frame(width: 78, height: 78)
+            .background(
+                activeAccent.opacity(colorScheme == .dark ? 0.07 : 0.055),
+                in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+            )
+            .overlay {
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .stroke(activeAccent.opacity(colorScheme == .dark ? 0.16 : 0.12), lineWidth: 0.8)
+            }
             .accessibilityHidden(true)
 
-            VStack(alignment: .leading, spacing: 5) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("HOME NETWORK")
+                    .font(.system(size: 8, weight: .bold, design: .rounded))
+                    .foregroundStyle(heroSecondary)
+                    .tracking(1.1)
+
                 HStack(spacing: 5) {
                     Circle()
                         .fill(statusColor)
+                        .overlay {
+                            Circle()
+                                .stroke(statusColor.opacity(0.55), lineWidth: 2)
+                                .scaleEffect(viewModel.connectionState == .connected ? 1.45 : 1)
+                        }
                         .frame(width: 6, height: 6)
                     Text(statusText)
                         .font(.system(size: 9, weight: .bold, design: .rounded))
