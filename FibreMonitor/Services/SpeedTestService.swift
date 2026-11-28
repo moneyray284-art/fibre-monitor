@@ -546,8 +546,9 @@ enum SpeedTestEngine {
     private static let probeCount = 10
     private static let probeWarmupCount = 2
     private static let probeSpacingNanoseconds: UInt64 = 65_000_000
-    private static let transferSampleNanoseconds: UInt64 = 75_000_000
     private static let sliceCount = 20
+    private static let transferSliceInterval: TimeInterval = transferWindow / Double(sliceCount)
+    private static let liveWindowDuration: TimeInterval = 1.3
     private static let streamCount = 4
     private static let downloadRangeBytes = 128 * 1_024 * 1_024
     private static let uploadPayloadBytes = 8 * 1_024 * 1_024
@@ -564,9 +565,9 @@ enum SpeedTestEngine {
         }
     }
 
-    private struct ThroughputSlice {
-        var bytes: Int64 = 0
-        var duration: TimeInterval = 0
+    private struct ThroughputCheckpoint {
+        let timestamp: Date
+        let totalBytes: Int64
     }
 
     static func runBenchmark(
@@ -736,10 +737,14 @@ enum SpeedTestEngine {
                 throw SpeedTestFailure.latencyFailed
             }
 
+            let warmSamples = Array(samples.dropFirst(probeWarmupCount))
+            let runningStats = Self.latencyStats(from: warmSamples)
             await onProgress(.init(
                 phase: .ping,
                 fraction: Double(index + 1) / Double(probeCount),
-                detail: "Latency probe \(index + 1) of \(probeCount)"
+                detail: "Probing latency · \(index + 1)/\(probeCount)",
+                pingMs: runningStats?.pingMs,
+                jitterMs: runningStats?.jitterMs
             ))
             if index < probeCount - 1 {
                 try await Task.sleep(nanoseconds: probeSpacingNanoseconds)
@@ -748,22 +753,34 @@ enum SpeedTestEngine {
 
         let warmSamples = Array(samples.dropFirst(probeWarmupCount))
         guard warmSamples.count == 8,
-              warmSamples.allSatisfy({ $0.reusedConnection && ($0.rttMs ?? 0) > 0 }) else {
+              let stats = Self.latencyStats(from: warmSamples),
+              let jitterMs = stats.jitterMs else {
             throw SpeedTestFailure.latencyFailed
         }
+        return (stats.pingMs, jitterMs)
+    }
 
+    private static func latencyStats(from warmSamples: [LatencyProbeSample]) -> (pingMs: Double, jitterMs: Double?)? {
+        guard !warmSamples.isEmpty,
+              warmSamples.allSatisfy({ $0.reusedConnection && ($0.rttMs ?? 0) > 0 }) else { return nil }
         let chronologicalRTTs = warmSamples.compactMap(\.rttMs)
         let sortedRTTs = chronologicalRTTs.sorted()
+        guard !sortedRTTs.isEmpty else { return nil }
         let pingIndex = min(sortedRTTs.count - 1, Int(floor(Double(sortedRTTs.count - 1) * 0.25)))
         let pingMs = sortedRTTs[pingIndex]
         let consecutiveDeltas = zip(chronologicalRTTs, chronologicalRTTs.dropFirst())
             .map { abs($1 - $0) }
             .sorted()
-        let retainedCount = max(1, Int(floor(Double(consecutiveDeltas.count) * 0.8)))
-        let jitterMs = max(
-            0.2,
-            consecutiveDeltas.prefix(retainedCount).reduce(0, +) / Double(retainedCount)
-        )
+        let jitterMs: Double?
+        if consecutiveDeltas.isEmpty {
+            jitterMs = nil
+        } else {
+            let retainedCount = max(1, Int(floor(Double(consecutiveDeltas.count) * 0.8)))
+            jitterMs = max(
+                0.2,
+                consecutiveDeltas.prefix(retainedCount).reduce(0, +) / Double(retainedCount)
+            )
+        }
         return (pingMs, jitterMs)
     }
 
@@ -783,7 +800,10 @@ enum SpeedTestEngine {
         let totalBytes = TransferByteCounter()
         let start = Date()
         let deadline = start.addingTimeInterval(transferWindow)
-        var slices = Array(repeating: ThroughputSlice(), count: sliceCount)
+        var samples: [Double] = []
+        samples.reserveCapacity(sliceCount)
+        var checkpoints = [ThroughputCheckpoint(timestamp: start, totalBytes: 0)]
+        checkpoints.reserveCapacity(sliceCount + 1)
         var previousBytes = totalBytes.total
         var previousSampleTime = start
         defer {
@@ -829,7 +849,32 @@ enum SpeedTestEngine {
                     }
                 }
 
-                while Date() < deadline {
+                await onProgress(.init(
+                    phase: phase,
+                    fraction: 0,
+                    detail: phase == .download ? "Testing download · 0%" : "Testing upload · 0%",
+                    elapsed: 0
+                ))
+
+                for sliceIndex in 0..<sliceCount {
+                    let sampleDeadline = start.addingTimeInterval(Double(sliceIndex + 1) * transferSliceInterval)
+                    while Date() < sampleDeadline {
+                        do {
+                            try Task.checkCancellation()
+                            try requireSpeedTestNetwork()
+                        } catch {
+                            group.cancelAll()
+                            session.cancelAll()
+                            var results: [TransferWorkerResult] = []
+                            for await result in group { results.append(result) }
+                            return results
+                        }
+                        let remaining = sampleDeadline.timeIntervalSinceNow
+                        if remaining > 0 {
+                            try? await Task.sleep(nanoseconds: UInt64(min(0.1, remaining) * 1_000_000_000))
+                        }
+                    }
+
                     do {
                         try Task.checkCancellation()
                         try requireSpeedTestNetwork()
@@ -846,26 +891,35 @@ enum SpeedTestEngine {
                     let sampleDuration = max(0.001, now.timeIntervalSince(previousSampleTime))
                     let currentBytes = totalBytes.total
                     let deltaBytes = max(Int64.zero, currentBytes - previousBytes)
-                    let sliceIndex = min(sliceCount - 1, Int(floor((elapsed / transferWindow) * Double(sliceCount))))
-                    slices[sliceIndex].bytes += deltaBytes
-                    slices[sliceIndex].duration += sampleDuration
-                    let liveMbps = Double(deltaBytes) * 8 / (sampleDuration * 1_000_000)
-                    let fraction = min(1, elapsed / transferWindow)
-                    let secondsLeft = max(0, Int(ceil(deadline.timeIntervalSinceNow)))
+                    let sliceMbps = Double(deltaBytes) * 8 / (sampleDuration * 1_000_000)
+                    samples.append(sliceMbps)
+                    let checkpoint = ThroughputCheckpoint(timestamp: now, totalBytes: currentBytes)
+                    checkpoints.append(checkpoint)
+
+                    let liveMbps: Double
+                    if elapsed >= 1.25,
+                       let startBytes = Self.interpolatedBytes(at: now.addingTimeInterval(-liveWindowDuration), checkpoints: checkpoints) {
+                        liveMbps = max(0, (Double(currentBytes) - startBytes) * 8 / (liveWindowDuration * 1_000_000))
+                    } else {
+                        liveMbps = 0
+                    }
+                    let fraction = min(0.99, elapsed / transferWindow)
+                    let percent = min(99, max(0, Int(floor(fraction * 100))))
+                    let detail = phase == .download
+                        ? "Testing download · \(percent)%"
+                        : "Testing upload · \(percent)%"
                     await onProgress(.init(
                         phase: phase,
                         fraction: fraction,
-                        detail: "\(secondsLeft)s remaining",
+                        detail: detail,
                         currentMbps: liveMbps,
                         elapsed: elapsed
                     ))
                     previousBytes = currentBytes
                     previousSampleTime = now
-
-                    let remaining = deadline.timeIntervalSinceNow
-                    if remaining > 0 {
-                        let sleepSeconds = min(Double(transferSampleNanoseconds) / 1_000_000_000, remaining)
-                        try? await Task.sleep(nanoseconds: UInt64(sleepSeconds * 1_000_000_000))
+                    let historyCutoff = now.addingTimeInterval(-(liveWindowDuration + transferSliceInterval))
+                    while checkpoints.count > 2, checkpoints[1].timestamp < historyCutoff {
+                        checkpoints.removeFirst()
                     }
                 }
 
@@ -887,20 +941,29 @@ enum SpeedTestEngine {
         guard totalBytes.total > 0,
               outcomes.count == streamCount,
               outcomes.allSatisfy({ !$0.failed && $0.bytes > 0 }),
-              slices.allSatisfy({ $0.duration > 0 }) else {
+              samples.count == sliceCount else {
             throw expectedDirectionFailure
         }
 
-        let chronologicalMbps = slices.map { slice in
-            Double(slice.bytes) * 8 / (slice.duration * 1_000_000)
-        }
-        let sortedSlices = chronologicalMbps.sorted()
+        let sortedSlices = samples.sorted()
         let discardLow = Int(floor(Double(sliceCount) * 0.30))
         let discardHigh = Int(floor(Double(sliceCount) * 0.10))
         let retained = sortedSlices.dropFirst(discardLow).dropLast(discardHigh)
         let result = retained.reduce(0, +) / Double(retained.count)
         guard result.isFinite, result > 0 else { throw expectedDirectionFailure }
         return result
+    }
+
+    private static func interpolatedBytes(at timestamp: Date, checkpoints: [ThroughputCheckpoint]) -> Double? {
+        guard checkpoints.count >= 2,
+              let afterIndex = checkpoints.firstIndex(where: { $0.timestamp >= timestamp }),
+              afterIndex > 0 else { return nil }
+        let before = checkpoints[afterIndex - 1]
+        let after = checkpoints[afterIndex]
+        let interval = after.timestamp.timeIntervalSince(before.timestamp)
+        guard interval > 0 else { return Double(before.totalBytes) }
+        let fraction = min(1, max(0, timestamp.timeIntervalSince(before.timestamp) / interval))
+        return Double(before.totalBytes) + Double(after.totalBytes - before.totalBytes) * fraction
     }
 
     private static func pingURL(for base: URL) -> URL? {

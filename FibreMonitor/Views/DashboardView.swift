@@ -948,12 +948,14 @@ private struct SpeedTestCard: View {
                 latencyTile(
                     title: "Ping",
                     value: displayedRecord.map { String(format: "%.0f ms", $0.pingMs) }
-                        ?? coordinator.measuredPingMs.map { String(format: "%.0f ms", $0) } ?? "-- ms"
+                        ?? coordinator.measuredPingMs.map { String(format: "%.0f ms", $0) } ?? "-- ms",
+                    isHighlighted: coordinator.isRunning && coordinator.phase == .ping
                 )
                 latencyTile(
                     title: "Jitter",
                     value: displayedRecord.map { String(format: "%.0f ms", $0.jitterMs) }
-                        ?? coordinator.measuredJitterMs.map { String(format: "%.0f ms", $0) } ?? "-- ms"
+                        ?? coordinator.measuredJitterMs.map { String(format: "%.0f ms", $0) } ?? "-- ms",
+                    isHighlighted: coordinator.isRunning && coordinator.phase == .ping
                 )
             }
         }
@@ -1007,9 +1009,8 @@ private struct SpeedTestCard: View {
     private var consoleStatus: String {
         if coordinator.isRunning {
             switch coordinator.phase {
-            case .ping: return "Preparing..."
-            case .download: return "Testing download"
-            case .upload: return "Testing upload link..."
+            case .ping, .download, .upload:
+                return coordinator.progress.detail.isEmpty ? coordinator.phase.rawValue : coordinator.progress.detail
             case .idle: return "Ready to benchmark"
             }
         } else if let inspectedRecord {
@@ -1022,12 +1023,12 @@ private struct SpeedTestCard: View {
     }
 
     private var primarySpeedTitle: String {
-        guard coordinator.isRunning else { return "Peak Download" }
+        guard coordinator.isRunning else { return "Download Speed" }
         switch coordinator.phase {
         case .ping: return "Throughput"
         case .download: return "Live Download"
         case .upload: return "Live Upload"
-        case .idle: return "Peak Download"
+        case .idle: return "Download Speed"
         }
     }
 
@@ -1045,7 +1046,7 @@ private struct SpeedTestCard: View {
         return displayedRecord.map { Self.speed($0.downMbps) } ?? "-- Mbps"
     }
 
-    private func latencyTile(title: String, value: String) -> some View {
+    private func latencyTile(title: String, value: String, isHighlighted: Bool) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(title)
                 .font(.caption2.weight(.medium))
@@ -1059,11 +1060,15 @@ private struct SpeedTestCard: View {
         .frame(width: 68, alignment: .leading)
         .padding(.horizontal, 8)
         .padding(.vertical, 7)
-        .background(palette.backgroundTertiary.opacity(0.46), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .background(
+            isHighlighted ? palette.textAccent.opacity(0.10) : palette.backgroundTertiary.opacity(0.46),
+            in: RoundedRectangle(cornerRadius: 11, style: .continuous)
+        )
         .overlay {
             RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .stroke(palette.textSecondary.color.opacity(0.13), lineWidth: 0.7)
+                .stroke(isHighlighted ? palette.textAccent.opacity(0.34) : palette.textSecondary.color.opacity(0.13), lineWidth: 0.7)
         }
+        .animation(.easeOut(duration: 0.22), value: isHighlighted)
     }
 
     private func speedProgressRow(
@@ -1081,7 +1086,7 @@ private struct SpeedTestCard: View {
             switch coordinator.phase {
             case .ping:
                 currentMbps = 0
-                status = phase == .download ? "Preparing..." : "Queued"
+                status = phase == .download ? "Waiting for latency..." : "Queued"
             case .download:
                 if phase == .download {
                     currentMbps = coordinator.progress.liveDownKbps / 1_000
@@ -1106,12 +1111,18 @@ private struct SpeedTestCard: View {
             }
         }
         let fraction = min(1, max(0, currentMbps / coordinator.speedScale))
+        let phasePercent = min(99, max(0, Int(floor(coordinator.progress.fraction * 100))))
 
         return VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 6) {
                 Text(title)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(tint)
+                if coordinator.isRunning, coordinator.phase == phase {
+                    Text("\(phasePercent)%")
+                        .font(.caption2.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(tint.opacity(0.9))
+                }
                 Spacer(minLength: 4)
                 Text(status)
                     .font(.caption2.monospacedDigit().weight(.medium))
@@ -1126,7 +1137,7 @@ private struct SpeedTestCard: View {
                     Capsule()
                         .fill(tint.opacity(0.86))
                         .frame(width: geometry.size.width * CGFloat(min(max(fraction, 0), 1)), height: 10)
-                        .animation(.easeOut(duration: 0.12), value: fraction)
+                        .animation(.easeOut(duration: 0.3), value: fraction)
                     ForEach([0.25, 0.5, 0.75], id: \.self) { tick in
                         Rectangle()
                             .fill(palette.textSecondary.color.opacity(0.34))

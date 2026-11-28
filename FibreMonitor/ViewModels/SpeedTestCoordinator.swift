@@ -131,7 +131,7 @@ public final class SpeedTestCoordinator: ObservableObject {
             let sample = max(0, rawSample)
             smoothedDownloadMbps = update.fraction >= 1
                 ? sample
-                : (smoothedDownloadMbps == 0 ? sample : smoothedDownloadMbps * 0.72 + sample * 0.28)
+                : roundedDisplayMbps(smoothedDownloadMbps == 0 ? sample : smoothedDownloadMbps * 0.72 + sample * 0.28)
             speedScaleMax = max(speedScaleMax, smoothedDownloadMbps)
             next.liveDownKbps = smoothedDownloadMbps * 1_000
             next.testDownMbps = smoothedDownloadMbps
@@ -142,7 +142,7 @@ public final class SpeedTestCoordinator: ObservableObject {
             let sample = max(0, rawSample)
             smoothedUploadMbps = update.fraction >= 1
                 ? sample
-                : (smoothedUploadMbps == 0 ? sample : smoothedUploadMbps * 0.72 + sample * 0.28)
+                : roundedDisplayMbps(smoothedUploadMbps == 0 ? sample : smoothedUploadMbps * 0.72 + sample * 0.28)
             speedScaleMax = max(speedScaleMax, smoothedUploadMbps)
             next.liveDownKbps = 0
             next.liveUpKbps = smoothedUploadMbps * 1_000
@@ -251,6 +251,10 @@ public final class SpeedTestCoordinator: ObservableObject {
         smoothedDownloadMbps = 0
         smoothedUploadMbps = 0
         speedScaleMax = 1.0
+    }
+
+    private func roundedDisplayMbps(_ value: Double) -> Double {
+        (value * 10).rounded() / 10
     }
 
     private func clearTaskReferences() {
