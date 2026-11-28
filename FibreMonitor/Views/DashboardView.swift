@@ -1111,7 +1111,7 @@ private struct SpeedTestCard: View {
             }
         }
         let fraction = min(1, max(0, currentMbps / coordinator.speedScale))
-        let phasePercent = min(99, max(0, Int(floor(coordinator.progress.fraction * 100))))
+        let phasePercent = min(100, max(0, Int(floor(coordinator.progress.fraction * 100))))
 
         return VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 6) {

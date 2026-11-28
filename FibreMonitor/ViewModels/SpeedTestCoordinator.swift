@@ -30,7 +30,7 @@ public final class SpeedTestCoordinator: ObservableObject {
     private var metricsSnapshot: MetricsSnapshot?
     private var smoothedDownloadMbps = 0.0
     private var smoothedUploadMbps = 0.0
-    private var speedScaleMax = 1.0
+    private var speedScaleMax = 120.0
 
     public init(viewModel: MonitorViewModel) {
         self.viewModel = viewModel
@@ -114,16 +114,6 @@ public final class SpeedTestCoordinator: ObservableObject {
         guard activeRunID == runID, isRunning else { return }
         phase = update.phase
         var next = update
-        if update.phase != .ping,
-           let elapsed = update.elapsed,
-           elapsed < 0.4,
-           update.fraction < 1 {
-            if update.phase == .upload {
-                next.testDownMbps = smoothedDownloadMbps
-            }
-            progress = next
-            return
-        }
         switch update.phase {
         case .download:
             let rawSample = update.liveDownKbps / 1_000
@@ -132,7 +122,7 @@ public final class SpeedTestCoordinator: ObservableObject {
             smoothedDownloadMbps = update.fraction >= 1
                 ? sample
                 : roundedDisplayMbps(smoothedDownloadMbps == 0 ? sample : smoothedDownloadMbps * 0.72 + sample * 0.28)
-            speedScaleMax = max(speedScaleMax, smoothedDownloadMbps)
+            speedScaleMax = max(120, max(speedScaleMax, smoothedDownloadMbps))
             next.liveDownKbps = smoothedDownloadMbps * 1_000
             next.testDownMbps = smoothedDownloadMbps
             hasDownloadReading = hasDownloadReading || sample > 0
@@ -143,7 +133,7 @@ public final class SpeedTestCoordinator: ObservableObject {
             smoothedUploadMbps = update.fraction >= 1
                 ? sample
                 : roundedDisplayMbps(smoothedUploadMbps == 0 ? sample : smoothedUploadMbps * 0.72 + sample * 0.28)
-            speedScaleMax = max(speedScaleMax, smoothedUploadMbps)
+            speedScaleMax = max(120, max(speedScaleMax, smoothedUploadMbps))
             next.liveDownKbps = 0
             next.liveUpKbps = smoothedUploadMbps * 1_000
             next.testDownMbps = smoothedDownloadMbps
@@ -165,7 +155,7 @@ public final class SpeedTestCoordinator: ObservableObject {
         measuredJitterMs = result.jitterMs
         smoothedDownloadMbps = result.downloadMbps
         smoothedUploadMbps = result.uploadMbps
-        speedScaleMax = max(speedScaleMax, max(result.downloadMbps, result.uploadMbps))
+        speedScaleMax = max(120, max(speedScaleMax, max(result.downloadMbps, result.uploadMbps)))
         hasDownloadReading = true
         hasUploadReading = true
         let record = viewModel.completeSpeedTest(result)
@@ -204,7 +194,7 @@ public final class SpeedTestCoordinator: ObservableObject {
         hasUploadReading = false
         smoothedDownloadMbps = 0
         smoothedUploadMbps = 0
-        speedScaleMax = 1.0
+        speedScaleMax = 120.0
         progress = SpeedTestProgress(phase: .idle, detail: "Ready")
         phase = .idle
         isRunning = false
@@ -250,7 +240,7 @@ public final class SpeedTestCoordinator: ObservableObject {
         hasUploadReading = false
         smoothedDownloadMbps = 0
         smoothedUploadMbps = 0
-        speedScaleMax = 1.0
+        speedScaleMax = 120.0
     }
 
     private func roundedDisplayMbps(_ value: Double) -> Double {
