@@ -838,10 +838,22 @@ private struct SpeedTestCard: View {
             }
 
             if let errorMessage = coordinator.errorMessage {
-                Text(errorMessage)
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
+                HStack(alignment: .top, spacing: 9) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.orange)
+                        .padding(.top, 1)
+                    Text(errorMessage)
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    Button("Retry", action: startTest)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(palette.textAccent)
+                        .buttonStyle(.plain)
+                        .disabled(!viewModel.settings.isConfigured || !viewModel.canRunSpeedTest)
+                }
             }
 
             if !coordinator.isRunning, !viewModel.speedHistory.isEmpty {
@@ -851,6 +863,7 @@ private struct SpeedTestCard: View {
         }
         .animation(.easeOut(duration: 0.28), value: shouldShowResultsDrawer)
         .linkWaveGlassCard()
+        .monospacedDigit()
         .accessibilityElement(children: .contain)
         .onChange(of: startRequested) { requested in
             guard requested else { return }
@@ -897,7 +910,7 @@ private struct SpeedTestCard: View {
                         .padding(.vertical, 7)
                         .buttonStyle(.plain)
                         .linkWaveInteractiveGlassCapsule()
-                } else {
+                } else if coordinator.errorMessage == nil {
                     Button(action: startTest) {
                         Label(displayedRecord == nil ? "Start Test" : "Run Again", systemImage: startButtonSymbol)
                             .font(.caption.weight(.semibold))
@@ -1130,7 +1143,7 @@ private struct SpeedTestCard: View {
     }
 
     private func stopTest() {
-        coordinator.cancelSpeedTest(message: "Speed test stopped.")
+        coordinator.cancelSpeedTest()
     }
 
     private var previousTestsSection: some View {
@@ -1388,9 +1401,7 @@ private struct SpeedTestCard: View {
         coordinator.inspectedHistoryID = nil
         isHistoryExpanded = false
         selectedActivity = nil
-        let host = viewModel.settings.host
-        let gatewayURL = URL(string: host.contains("://") ? host : "http://\(host)")
-        coordinator.startSpeedTest(gatewayURL: gatewayURL)
+        coordinator.startSpeedTest()
     }
 
     private static func speed(_ mbps: Double) -> String {

@@ -9,6 +9,7 @@ struct SpeedTestResult: Equatable, Sendable {
     var downMbps: Double { downloadMbps }
     var upMbps: Double { uploadMbps }
 }
+
 public struct SpeedTestRecord: Codable, Identifiable, Equatable {
     public let id: UUID
     public let timestamp: Date
@@ -41,10 +42,10 @@ public struct SpeedTestRecord: Codable, Identifiable, Equatable {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         id = (try? values.decode(UUID.self, forKey: .id)) ?? UUID()
         timestamp = (try? values.decode(Date.self, forKey: .timestamp)) ?? .distantPast
-        pingMs = (try? values.decode(Double.self, forKey: .pingMs)) ?? 0
-        jitterMs = (try? values.decode(Double.self, forKey: .jitterMs)) ?? 0
-        downMbps = (try? values.decode(Double.self, forKey: .downMbps)) ?? 0
-        upMbps = (try? values.decode(Double.self, forKey: .upMbps)) ?? 0
+        pingMs = try values.decode(Double.self, forKey: .pingMs)
+        jitterMs = try values.decode(Double.self, forKey: .jitterMs)
+        downMbps = try values.decode(Double.self, forKey: .downMbps)
+        upMbps = try values.decode(Double.self, forKey: .upMbps)
     }
 
     var result: SpeedTestResult {
@@ -107,11 +108,35 @@ struct SpeedTestProgress: Equatable, Sendable {
     }
 }
 
+enum SpeedTestFailure: LocalizedError {
+    case networkUnavailable
+    case serversUnavailable
+    case latencyFailed
+    case downloadFailed
+    case uploadFailed
+
+    var errorDescription: String? {
+        switch self {
+        case .networkUnavailable:
+            "Connect to Wi-Fi with internet access, then retry."
+        case .serversUnavailable:
+            "Couldn't reach a test server. Check your connection and retry."
+        case .latencyFailed:
+            "Couldn't measure latency. Check your connection and retry."
+        case .downloadFailed:
+            "The download test failed. Check your connection and retry."
+        case .uploadFailed:
+            "The upload test failed. Check your connection and retry."
+        }
+    }
+}
+
 private final class TransferByteCounter: @unchecked Sendable {
     private let lock = NSLock()
     private var bytes: Int64 = 0
 
     func add(_ value: Int64) {
+        guard value > 0 else { return }
         lock.lock()
         bytes += value
         lock.unlock()
@@ -124,23 +149,410 @@ private final class TransferByteCounter: @unchecked Sendable {
     }
 }
 
-enum SpeedTestEngine {
-    private static let fastEndpoint = URL(string: "https://api.fast.com/netflix/speedtest/v2?https=true&token=YXNkZmFzZGxmbnNkYWZoYXNkZmhrYWxm&urlCount=5")!
-    private static let appleConfigURL = URL(string: "https://mensura.cdn-apple.com/api/v1/gm/config")!
-    private static let applePingFallbackURL = URL(string: "https://mensura.cdn-apple.com/api/v1/gm/small")!
-    private static let transferWindow: TimeInterval = 8
-    private static let fastRangeBytes = 512 * 1_024
-    private static let uploadBytes = 512 * 1_024
-    private static let session: URLSession = {
+private final class URLSessionTaskBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var task: URLSessionTask?
+    private var cancelled = false
+
+    func set(_ task: URLSessionTask) {
+        lock.lock()
+        self.task = task
+        let shouldCancel = cancelled
+        lock.unlock()
+        if shouldCancel { task.cancel() }
+    }
+
+    func cancel() {
+        lock.lock()
+        cancelled = true
+        let task = self.task
+        lock.unlock()
+        task?.cancel()
+    }
+}
+
+private struct LatencyProbeSample: Sendable {
+    var rttMs: Double?
+    var reusedConnection: Bool
+}
+
+private final class LatencyProbeSession: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private struct PendingProbe {
+        let continuation: CheckedContinuation<LatencyProbeSample, Error>
+        var response: HTTPURLResponse?
+        var metrics: URLSessionTaskMetrics?
+    }
+
+    private let lock = NSLock()
+    private var pending: [Int: PendingProbe] = [:]
+    private var activeTasks: [Int: URLSessionTask] = [:]
+
+    private lazy var session: URLSession = {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.allowsCellularAccess = false
         configuration.waitsForConnectivity = false
-        configuration.timeoutIntervalForRequest = 10
-        configuration.timeoutIntervalForResource = 24
-        return URLSession(configuration: configuration)
+        configuration.httpMaximumConnectionsPerHost = 1
+        configuration.urlCache = nil
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        configuration.timeoutIntervalForRequest = 5
+        configuration.timeoutIntervalForResource = 7
+        return URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
     }()
 
-    private struct AppleEndpoints: Decodable, Equatable {
+    override init() {
+        super.init()
+        _ = session
+    }
+
+    deinit {
+        session.invalidateAndCancel()
+    }
+
+    func probe(_ url: URL) async throws -> LatencyProbeSample {
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.httpBody = nil
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.timeoutInterval = 5
+        request.setValue("bytes=0-0", forHTTPHeaderField: "Range")
+        request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+        let taskBox = URLSessionTaskBox()
+
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<LatencyProbeSample, Error>) in
+                let task = session.dataTask(with: request)
+                taskBox.set(task)
+                register(task, continuation: continuation)
+                task.resume()
+            }
+        } onCancel: {
+            taskBox.cancel()
+        }
+    }
+
+    func finish() {
+        session.finishTasksAndInvalidate()
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        guard let http = response as? HTTPURLResponse else {
+            completionHandler(.cancel)
+            return
+        }
+        setResponse(http, taskID: dataTask.taskIdentifier)
+        completionHandler((200..<300).contains(http.statusCode) || http.statusCode == 206 ? .allow : .cancel)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
+        lock.lock()
+        pending[task.taskIdentifier]?.metrics = metrics
+        lock.unlock()
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        let probe = remove(taskID: task.taskIdentifier)
+        guard let probe else { return }
+
+        if let error {
+            probe.continuation.resume(throwing: error)
+            return
+        }
+
+        guard let response = probe.response ?? task.response as? HTTPURLResponse,
+              (200..<300).contains(response.statusCode) || response.statusCode == 206 else {
+            probe.continuation.resume(throwing: SpeedTestFailure.latencyFailed)
+            return
+        }
+
+        guard let transaction = probe.metrics?.transactionMetrics.last,
+              let requestStart = transaction.requestStartDate,
+              let responseStart = transaction.responseStartDate else {
+            probe.continuation.resume(returning: LatencyProbeSample(rttMs: nil, reusedConnection: false))
+            return
+        }
+
+        let rawRTT = responseStart.timeIntervalSince(requestStart) * 1_000
+        guard rawRTT.isFinite, rawRTT > 0 else {
+            probe.continuation.resume(returning: LatencyProbeSample(rttMs: nil, reusedConnection: transaction.isReusedConnection))
+            return
+        }
+
+        let timingResponse = transaction.response as? HTTPURLResponse ?? response
+        let serverDuration = Self.serverTimingDurationMilliseconds(in: timingResponse)
+        let removedDuration = min(max(0, serverDuration), rawRTT * 0.70)
+        let correctedRTT = max(1.0, rawRTT - removedDuration)
+        probe.continuation.resume(returning: LatencyProbeSample(
+            rttMs: correctedRTT,
+            reusedConnection: transaction.isReusedConnection
+        ))
+    }
+
+    private func register(
+        _ task: URLSessionTask,
+        continuation: CheckedContinuation<LatencyProbeSample, Error>
+    ) {
+        lock.lock()
+        pending[task.taskIdentifier] = PendingProbe(continuation: continuation)
+        activeTasks[task.taskIdentifier] = task
+        lock.unlock()
+    }
+
+    private func setResponse(_ response: HTTPURLResponse, taskID: Int) {
+        lock.lock()
+        pending[taskID]?.response = response
+        lock.unlock()
+    }
+
+    private func remove(taskID: Int) -> PendingProbe? {
+        lock.lock()
+        defer { lock.unlock() }
+        activeTasks.removeValue(forKey: taskID)
+        return pending.removeValue(forKey: taskID)
+    }
+
+    private static func serverTimingDurationMilliseconds(in response: HTTPURLResponse) -> Double {
+        guard let header = response.value(forHTTPHeaderField: "Server-Timing") else { return 0 }
+        return header.split(separator: ",").reduce(0.0) { total, entry in
+            let value = entry.split(separator: ";").compactMap { component -> Double? in
+                let part = component.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard part.lowercased().hasPrefix("dur=") else { return nil }
+                return Double(String(part.dropFirst(4)))
+            }.reduce(0.0, +)
+            return total + value
+        }
+    }
+}
+
+private enum TransferDirection: Equatable, Sendable {
+    case download
+    case upload
+}
+
+private struct TransferWorkerResult: Sendable {
+    let bytes: Int64
+    let failed: Bool
+}
+
+private final class HTTPTransferSession: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private struct PendingTransfer {
+        let continuation: CheckedContinuation<Int64, Error>
+        let direction: TransferDirection
+        let counters: [TransferByteCounter]
+        var response: HTTPURLResponse?
+        var transferredBytes: Int64 = 0
+    }
+
+    private let lock = NSLock()
+    private var pending: [Int: PendingTransfer] = [:]
+    private var activeTasks: [Int: URLSessionTask] = [:]
+
+    private lazy var session: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.allowsCellularAccess = false
+        configuration.waitsForConnectivity = false
+        configuration.httpMaximumConnectionsPerHost = 8
+        configuration.urlCache = nil
+        configuration.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        configuration.timeoutIntervalForRequest = 14
+        configuration.timeoutIntervalForResource = 18
+        return URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
+    }()
+
+    override init() {
+        super.init()
+        _ = session
+    }
+
+    deinit {
+        session.invalidateAndCancel()
+    }
+
+    func download(_ url: URL, counters: [TransferByteCounter]) async throws -> Int64 {
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        request.timeoutInterval = 14
+        request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+        request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+        return try await perform(request, body: nil, direction: .download, counters: counters)
+    }
+
+    func upload(_ url: URL, body: Data, counters: [TransferByteCounter]) async throws -> Int64 {
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        request.timeoutInterval = 14
+        request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+        request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+        return try await perform(request, body: body, direction: .upload, counters: counters)
+    }
+
+    func cancelAll() {
+        lock.lock()
+        let tasks = Array(activeTasks.values)
+        lock.unlock()
+        tasks.forEach { $0.cancel() }
+    }
+
+    func finish() {
+        session.finishTasksAndInvalidate()
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        guard let http = response as? HTTPURLResponse else {
+            completionHandler(.cancel)
+            return
+        }
+        setResponse(http, taskID: dataTask.taskIdentifier)
+        completionHandler((200..<300).contains(http.statusCode) || http.statusCode == 206 ? .allow : .cancel)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        guard !data.isEmpty else { return }
+        record(bytes: Int64(data.count), taskID: dataTask.taskIdentifier)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        didSendBodyData bytesSent: Int64,
+        totalBytesSent: Int64,
+        totalBytesExpectedToSend: Int64
+    ) {
+        record(bytes: bytesSent, taskID: task.taskIdentifier)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        let transfer = remove(taskID: task.taskIdentifier)
+        guard let transfer else { return }
+
+        if let response = transfer.response,
+           !Self.accepts(response.statusCode, direction: transfer.direction) {
+            transfer.continuation.resume(throwing: transfer.direction == .download
+                ? SpeedTestFailure.downloadFailed
+                : SpeedTestFailure.uploadFailed)
+            return
+        }
+
+        if let error {
+            transfer.continuation.resume(throwing: error)
+            return
+        }
+
+        guard let response = transfer.response ?? task.response as? HTTPURLResponse,
+              Self.accepts(response.statusCode, direction: transfer.direction),
+              transfer.transferredBytes > 0 else {
+            transfer.continuation.resume(throwing: SpeedTestFailure.downloadFailed)
+            return
+        }
+        transfer.continuation.resume(returning: transfer.transferredBytes)
+    }
+
+    private func perform(
+        _ request: URLRequest,
+        body: Data?,
+        direction: TransferDirection,
+        counters: [TransferByteCounter]
+    ) async throws -> Int64 {
+        let task: URLSessionTask
+        switch direction {
+        case .download:
+            task = session.dataTask(with: request)
+        case .upload:
+            guard let body else { throw SpeedTestFailure.uploadFailed }
+            task = session.uploadTask(with: request, from: body)
+        }
+        let taskBox = URLSessionTaskBox()
+
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Int64, Error>) in
+                taskBox.set(task)
+                register(task, continuation: continuation, direction: direction, counters: counters)
+                task.resume()
+            }
+        } onCancel: {
+            taskBox.cancel()
+        }
+    }
+
+    private func register(
+        _ task: URLSessionTask,
+        continuation: CheckedContinuation<Int64, Error>,
+        direction: TransferDirection,
+        counters: [TransferByteCounter]
+    ) {
+        lock.lock()
+        pending[task.taskIdentifier] = PendingTransfer(
+            continuation: continuation,
+            direction: direction,
+            counters: counters
+        )
+        activeTasks[task.taskIdentifier] = task
+        lock.unlock()
+    }
+
+    private func setResponse(_ response: HTTPURLResponse, taskID: Int) {
+        lock.lock()
+        pending[taskID]?.response = response
+        lock.unlock()
+    }
+
+    private func record(bytes: Int64, taskID: Int) {
+        guard bytes > 0 else { return }
+        lock.lock()
+        guard var transfer = pending[taskID] else {
+            lock.unlock()
+            return
+        }
+        transfer.transferredBytes += bytes
+        let counters = transfer.counters
+        pending[taskID] = transfer
+        lock.unlock()
+        counters.forEach { $0.add(bytes) }
+    }
+
+    private func remove(taskID: Int) -> PendingTransfer? {
+        lock.lock()
+        defer { lock.unlock() }
+        activeTasks.removeValue(forKey: taskID)
+        return pending.removeValue(forKey: taskID)
+    }
+
+    private static func accepts(_ status: Int, direction: TransferDirection) -> Bool {
+        switch direction {
+        case .download:
+            (200..<300).contains(status) || status == 206
+        case .upload:
+            (200..<300).contains(status)
+        }
+    }
+}
+
+enum SpeedTestEngine {
+    private static let discoveryURL = URL(string: "https://api.fast.com/netflix/speedtest/v2?https=true&token=YXNkZmFzZGxmbnNkYWZoYXNkZmhrYWxm&urlCount=5")!
+    private static let appleConfigURL = URL(string: "https://mensura.cdn-apple.com/api/v1/gm/config")!
+    private static let transferWindow: TimeInterval = 8
+    private static let probeCount = 10
+    private static let probeWarmupCount = 2
+    private static let probeSpacingNanoseconds: UInt64 = 65_000_000
+    private static let transferSampleNanoseconds: UInt64 = 75_000_000
+    private static let sliceCount = 20
+    private static let streamCount = 4
+    private static let downloadRangeBytes = 128 * 1_024 * 1_024
+    private static let uploadPayloadBytes = 8 * 1_024 * 1_024
+
+    private struct AppleEndpoints: Decodable {
         let smallDownload: URL
         let largeDownload: URL
         let upload: URL
@@ -152,28 +564,47 @@ enum SpeedTestEngine {
         }
     }
 
+    private struct ThroughputSlice {
+        var bytes: Int64 = 0
+        var duration: TimeInterval = 0
+    }
+
     static func runBenchmark(
-        gatewayURL: URL? = nil,
         onProgress: @escaping @Sendable (SpeedTestProgress) async -> Void
     ) async throws -> SpeedTestResult {
         try Task.checkCancellation()
         try requireSpeedTestNetwork()
-        async let fastTargetsResult = try? fetchFastTargets()
-        async let appleResult = try? fetchAppleEndpoints()
-        let fastTargets = (await fastTargetsResult) ?? []
-        let apple = await appleResult
+
+        async let fastTargetsTask = fetchFastTargets()
+        async let appleEndpointsTask = fetchAppleEndpoints()
+        let fastTargets = (try? await fastTargetsTask) ?? []
+        let appleEndpoints = try? await appleEndpointsTask
         try Task.checkCancellation()
 
-        guard !fastTargets.isEmpty || apple != nil else {
-            throw SpeedTestError.noServers
+        let validFastTargets = fastTargets.filter { rangeURL(for: $0, byteCount: downloadRangeBytes) != nil }
+        let fastDownloadURLs = validFastTargets.compactMap { rangeURL(for: $0, byteCount: downloadRangeBytes) }
+        let useFastEndpoints = !validFastTargets.isEmpty
+        let latencyURL: URL?
+        let downloadURLs: [URL]
+        let uploadURLs: [URL]
+
+        if useFastEndpoints {
+            latencyURL = validFastTargets.first.flatMap { pingURL(for: $0) }
+            downloadURLs = parallelStreams(from: fastDownloadURLs)
+            uploadURLs = parallelStreams(from: validFastTargets)
+        } else if let appleEndpoints {
+            latencyURL = pingURL(for: appleEndpoints.smallDownload)
+            downloadURLs = parallelStreams(from: Array(repeating: appleEndpoints.largeDownload, count: streamCount))
+            uploadURLs = parallelStreams(from: Array(repeating: appleEndpoints.upload, count: streamCount))
+        } else {
+            throw SpeedTestFailure.serversUnavailable
         }
 
-        let latency = try await measureLatency(
-            gatewayURL: gatewayURL,
-            fastTargets: fastTargets,
-            appleFallback: apple?.smallDownload,
-            onProgress: onProgress
-        )
+        guard let latencyURL, !downloadURLs.isEmpty, !uploadURLs.isEmpty else {
+            throw SpeedTestFailure.serversUnavailable
+        }
+
+        let latency = try await measureLatency(url: latencyURL, onProgress: onProgress)
         try Task.checkCancellation()
         await onProgress(.init(
             phase: .ping,
@@ -183,26 +614,14 @@ enum SpeedTestEngine {
             jitterMs: latency.jitterMs
         ))
 
-        let fastDownloadURLs = fastTargets.compactMap { rangeURL(for: $0, byteCount: fastRangeBytes) }
-        var downloadMbps = 0.0
-        if !fastDownloadURLs.isEmpty {
-            downloadMbps = try await measureTransfer(
-                urls: fastDownloadURLs,
-                mode: .download,
-                phase: .download,
-                onProgress: onProgress
-            )
-        }
-        if downloadMbps <= 0, let apple {
-            downloadMbps = try await measureTransfer(
-                urls: Array(repeating: apple.largeDownload, count: 4),
-                mode: .download,
-                phase: .download,
-                onProgress: onProgress
-            )
-        }
-        try Task.checkCancellation()
-        guard downloadMbps > 0 else { throw SpeedTestError.downloadFailed }
+        let downloadMbps = try await measureTransfer(
+            urls: downloadURLs,
+            direction: .download,
+            phase: .download,
+            payload: nil,
+            onProgress: onProgress
+        )
+        try requireSpeedTestNetwork()
         await onProgress(.init(
             phase: .download,
             fraction: 1,
@@ -210,29 +629,19 @@ enum SpeedTestEngine {
             currentMbps: downloadMbps,
             pingMs: latency.pingMs,
             jitterMs: latency.jitterMs,
-            elapsed: transferWindow
+            elapsed: transferWindow,
+            testDownMbps: downloadMbps
         ))
 
-        let payload = randomPayload(count: uploadBytes)
-        var uploadMbps = 0.0
-        if !fastTargets.isEmpty {
-            uploadMbps = try await measureTransfer(
-                urls: fastTargets,
-                mode: .upload(payload),
-                phase: .upload,
-                onProgress: onProgress
-            )
-        }
-        if uploadMbps <= 0, let apple {
-            uploadMbps = try await measureTransfer(
-                urls: Array(repeating: apple.upload, count: 4),
-                mode: .upload(payload),
-                phase: .upload,
-                onProgress: onProgress
-            )
-        }
-        try Task.checkCancellation()
-        guard uploadMbps > 0 else { throw SpeedTestError.uploadFailed }
+        let uploadPayload = randomPayload(count: uploadPayloadBytes)
+        let uploadMbps = try await measureTransfer(
+            urls: uploadURLs,
+            direction: .upload,
+            phase: .upload,
+            payload: uploadPayload,
+            onProgress: onProgress
+        )
+        try requireSpeedTestNetwork()
         await onProgress(.init(
             phase: .upload,
             fraction: 1,
@@ -240,8 +649,16 @@ enum SpeedTestEngine {
             currentMbps: uploadMbps,
             pingMs: latency.pingMs,
             jitterMs: latency.jitterMs,
-            elapsed: transferWindow
+            elapsed: transferWindow,
+            testUpMbps: uploadMbps
         ))
+
+        guard latency.pingMs.isFinite, latency.jitterMs.isFinite,
+              downloadMbps.isFinite, uploadMbps.isFinite,
+              latency.pingMs > 0, latency.jitterMs > 0,
+              downloadMbps > 0, uploadMbps > 0 else {
+            throw SpeedTestFailure.serversUnavailable
+        }
 
         return SpeedTestResult(
             pingMs: latency.pingMs,
@@ -253,235 +670,277 @@ enum SpeedTestEngine {
 
     private static func fetchFastTargets() async throws -> [URL] {
         try requireSpeedTestNetwork()
-        var request = URLRequest(url: fastEndpoint)
-        request.timeoutInterval = 10
+        var request = URLRequest(url: discoveryURL)
+        request.timeoutInterval = 8
         request.cachePolicy = .reloadIgnoringLocalCacheData
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.allowsCellularAccess = false
+        configuration.waitsForConnectivity = false
+        configuration.urlCache = nil
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
         let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+
+        guard let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode),
               let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let targets = object["targets"] as? [[String: Any]] else {
-            throw SpeedTestError.noServers
+            throw SpeedTestFailure.serversUnavailable
         }
         return Array(targets.prefix(5).compactMap { item in
-            guard let value = item["url"] as? String else { return nil }
-            return URL(string: value)
+            guard let value = item["url"] as? String,
+                  let url = URL(string: value),
+                  url.scheme?.lowercased() == "https",
+                  let host = url.host?.lowercased(),
+                  host != "api.fast.com",
+                  !host.hasSuffix(".api.fast.com") else { return nil }
+            return url
         })
     }
 
     private static func fetchAppleEndpoints() async throws -> AppleEndpoints {
         try requireSpeedTestNetwork()
         var request = URLRequest(url: appleConfigURL)
-        request.timeoutInterval = 10
+        request.timeoutInterval = 8
         request.cachePolicy = .reloadIgnoringLocalCacheData
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.allowsCellularAccess = false
+        configuration.waitsForConnectivity = false
+        configuration.urlCache = nil
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            throw SpeedTestError.noServers
+            throw SpeedTestFailure.serversUnavailable
         }
         return try JSONDecoder().decode(AppleEndpoints.self, from: data)
     }
 
     private static func measureLatency(
-        gatewayURL: URL?,
-        fastTargets: [URL],
-        appleFallback: URL?,
+        url: URL,
         onProgress: @escaping @Sendable (SpeedTestProgress) async -> Void
     ) async throws -> (pingMs: Double, jitterMs: Double) {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.httpMaximumConnectionsPerHost = 1
-        configuration.waitsForConnectivity = false
-        configuration.allowsCellularAccess = false
-        configuration.urlCache = nil
-        configuration.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        configuration.timeoutIntervalForRequest = 0.32
-        configuration.timeoutIntervalForResource = 0.32
-        let session = URLSession(configuration: configuration)
-        defer { session.invalidateAndCancel() }
+        let probeSession = LatencyProbeSession()
+        defer { probeSession.finish() }
 
-        var candidates = [gatewayURL].compactMap { $0 }
-        candidates += Array(fastTargets.filter(isAllowedFastEdge).prefix(1))
-        candidates += [appleFallback, applePingFallbackURL]
-            .compactMap { $0 }
-            .filter(isApplePingHost)
-
-        for candidate in candidates {
+        var samples: [LatencyProbeSample] = []
+        for index in 0..<probeCount {
             try Task.checkCancellation()
-            var samples: [Double] = []
-            await onProgress(.init(phase: .ping, fraction: 0, detail: "Probing \(candidate.host ?? "gateway")"))
-
-            for index in 0..<6 {
-                try Task.checkCancellation()
-                var request = URLRequest(url: candidate)
-                request.httpMethod = "HEAD"
-                request.timeoutInterval = 0.32
-                request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-                let start = ContinuousClock.now
-                do {
-                    let (_, response) = try await session.data(for: request)
-                    guard response is HTTPURLResponse else { break }
-                    let duration = start.duration(to: .now)
-                    let components = duration.components
-                    let milliseconds = Double(components.seconds) * 1_000
-                        + Double(components.attoseconds) / 1e15
-                    samples.append(milliseconds)
-                } catch {
-                    if Task.isCancelled { throw CancellationError() }
-                    break
+            try requireSpeedTestNetwork()
+            do {
+                samples.append(try await probeSession.probe(url))
+            } catch {
+                if Task.isCancelled {
+                    throw CancellationError()
                 }
-                await onProgress(.init(
-                    phase: .ping,
-                    fraction: Double(index + 1) / 6,
-                    detail: "Probe \(index + 1) of 6"
-                ))
-                if index < 5 {
-                    try await Task.sleep(nanoseconds: 50_000_000)
-                }
+                throw SpeedTestFailure.latencyFailed
             }
 
-            if samples.count >= 3 {
-                let ping = samples.reduce(0, +) / Double(samples.count)
-                let jitter = zip(samples, samples.dropFirst())
-                    .map { abs($1 - $0) }
-                    .reduce(0, +) / Double(max(1, samples.count - 1))
-                return (ping, jitter)
+            await onProgress(.init(
+                phase: .ping,
+                fraction: Double(index + 1) / Double(probeCount),
+                detail: "Latency probe \(index + 1) of \(probeCount)"
+            ))
+            if index < probeCount - 1 {
+                try await Task.sleep(nanoseconds: probeSpacingNanoseconds)
             }
         }
-        throw SpeedTestError.latencyFailed
-    }
 
-    private static func isAllowedFastEdge(_ url: URL) -> Bool {
-        guard url.scheme?.lowercased() == "https",
-              let host = url.host?.lowercased() else { return false }
-        return host != "api.fast.com" && !host.hasSuffix(".api.fast.com")
-    }
+        let warmSamples = Array(samples.dropFirst(probeWarmupCount))
+        guard warmSamples.count == 8,
+              warmSamples.allSatisfy({ $0.reusedConnection && ($0.rttMs ?? 0) > 0 }) else {
+            throw SpeedTestFailure.latencyFailed
+        }
 
-    private static func isApplePingHost(_ url: URL) -> Bool {
-        url.scheme?.lowercased() == "https" && url.host?.lowercased() == "mensura.cdn-apple.com"
-    }
-
-    private enum TransferMode: Sendable {
-        case download
-        case upload(Data)
+        let chronologicalRTTs = warmSamples.compactMap(\.rttMs)
+        let sortedRTTs = chronologicalRTTs.sorted()
+        let pingIndex = min(sortedRTTs.count - 1, Int(floor(Double(sortedRTTs.count - 1) * 0.25)))
+        let pingMs = sortedRTTs[pingIndex]
+        let consecutiveDeltas = zip(chronologicalRTTs, chronologicalRTTs.dropFirst())
+            .map { abs($1 - $0) }
+            .sorted()
+        let retainedCount = max(1, Int(floor(Double(consecutiveDeltas.count) * 0.8)))
+        let jitterMs = max(
+            0.2,
+            consecutiveDeltas.prefix(retainedCount).reduce(0, +) / Double(retainedCount)
+        )
+        return (pingMs, jitterMs)
     }
 
     private static func measureTransfer(
         urls: [URL],
-        mode: TransferMode,
-        phase: SpeedTestProgress.Phase,
+        direction: TransferDirection,
+        phase: SpeedTestPhase,
+        payload: Data?,
         onProgress: @escaping @Sendable (SpeedTestProgress) async -> Void
     ) async throws -> Double {
-        guard !urls.isEmpty else { return 0 }
-        let beganAt = Date()
-        let deadline = beganAt.addingTimeInterval(transferWindow)
-        let progressBytes = TransferByteCounter()
-        let totalBytes = try await withThrowingTaskGroup(of: Int64.self) { group in
-            for url in urls.prefix(5) {
-                group.addTask {
-                    var bytes: Int64 = 0
-                    while Date() < deadline && !Task.isCancelled {
-                        var request = URLRequest(url: url)
-                        guard NetworkMonitor.shared.speedTestAllowed else { break }
-                        request.timeoutInterval = transferWindow + 4
-                        request.cachePolicy = .reloadIgnoringLocalCacheData
-                        request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
-                        request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
-                        do {
-                            let data: Data
-                            let response: URLResponse
-                            switch mode {
-                            case .download:
-                                request.httpMethod = "GET"
-                                (data, response) = try await session.data(for: request)
-                            case .upload(let body):
-                                request.httpMethod = "POST"
-                                request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
-                                (data, response) = try await session.upload(for: request, from: body)
-                            }
-                            guard let http = response as? HTTPURLResponse,
-                                  (200..<300).contains(http.statusCode) else { break }
-                            switch mode {
-                            case .download:
-                                let transferred = Int64(data.count)
-                                bytes += transferred
-                                progressBytes.add(transferred)
-                            case .upload(let body):
-                                let transferred = Int64(body.count)
-                                bytes += transferred
-                                progressBytes.add(transferred)
-                            }
-                        } catch {
-                            if Task.isCancelled { return bytes }
-                            break
-                        }
-                    }
-                    return bytes
-                }
-            }
-
-            var priorBytes: Int64 = 0
-            var priorSampleTime = beganAt
-            while Date() < deadline {
-                try Task.checkCancellation()
-                let now = Date()
-                let fraction = min(1, max(0, now.timeIntervalSince(beganAt) / transferWindow))
-                let secondsLeft = max(0, Int(ceil(deadline.timeIntervalSinceNow)))
-                let currentBytes = progressBytes.total
-                let sampleDuration = now.timeIntervalSince(priorSampleTime)
-                let currentMbps = sampleDuration > 0
-                    ? Double(max(Int64.zero, currentBytes - priorBytes)) * 8 / (sampleDuration * 1_000_000)
-                    : 0
-                await onProgress(.init(
-                    phase: phase,
-                    fraction: fraction,
-                    detail: "\(secondsLeft)s remaining",
-                    currentMbps: currentMbps,
-                    elapsed: now.timeIntervalSince(beganAt)
-                ))
-                priorBytes = currentBytes
-                priorSampleTime = now
-                try await Task.sleep(nanoseconds: 250_000_000)
-            }
-            group.cancelAll()
-            var total: Int64 = 0
-            for try await bytes in group { total += bytes }
-            return total
+        guard urls.count == streamCount,
+              direction == .download ? payload == nil : payload != nil else {
+            throw phase == .download ? SpeedTestFailure.downloadFailed : SpeedTestFailure.uploadFailed
         }
+
+        let session = HTTPTransferSession()
+        let totalBytes = TransferByteCounter()
+        let start = Date()
+        let deadline = start.addingTimeInterval(transferWindow)
+        var slices = Array(repeating: ThroughputSlice(), count: sliceCount)
+        var previousBytes = totalBytes.total
+        var previousSampleTime = start
+        defer {
+            session.cancelAll()
+            session.finish()
+        }
+
+        let outcomes = await withTaskCancellationHandler {
+            await withTaskGroup(of: TransferWorkerResult.self) { group in
+                for url in urls {
+                    let streamBytes = TransferByteCounter()
+                    group.addTask {
+                        var failed = false
+                        while Date() < deadline && !Task.isCancelled {
+                            guard NetworkMonitor.shared.speedTestAllowed else {
+                                failed = true
+                                break
+                            }
+                            do {
+                                let transferred: Int64
+                                switch direction {
+                                case .download:
+                                    transferred = try await session.download(url, counters: [totalBytes, streamBytes])
+                                case .upload:
+                                    guard let payload else {
+                                        return TransferWorkerResult(bytes: streamBytes.total, failed: true)
+                                    }
+                                    transferred = try await session.upload(url, body: payload, counters: [totalBytes, streamBytes])
+                                }
+                                if transferred <= 0 {
+                                    failed = true
+                                    break
+                                }
+                            } catch {
+                                if Task.isCancelled || Date() >= deadline || (error as? URLError)?.code == .cancelled {
+                                    break
+                                }
+                                failed = true
+                                break
+                            }
+                        }
+                        return TransferWorkerResult(bytes: streamBytes.total, failed: failed)
+                    }
+                }
+
+                while Date() < deadline {
+                    do {
+                        try Task.checkCancellation()
+                        try requireSpeedTestNetwork()
+                    } catch {
+                        group.cancelAll()
+                        session.cancelAll()
+                        var results: [TransferWorkerResult] = []
+                        for await result in group { results.append(result) }
+                        return results
+                    }
+
+                    let now = Date()
+                    let elapsed = min(transferWindow, max(0, now.timeIntervalSince(start)))
+                    let sampleDuration = max(0.001, now.timeIntervalSince(previousSampleTime))
+                    let currentBytes = totalBytes.total
+                    let deltaBytes = max(Int64.zero, currentBytes - previousBytes)
+                    let sliceIndex = min(sliceCount - 1, Int(floor((elapsed / transferWindow) * Double(sliceCount))))
+                    slices[sliceIndex].bytes += deltaBytes
+                    slices[sliceIndex].duration += sampleDuration
+                    let liveMbps = Double(deltaBytes) * 8 / (sampleDuration * 1_000_000)
+                    let fraction = min(1, elapsed / transferWindow)
+                    let secondsLeft = max(0, Int(ceil(deadline.timeIntervalSinceNow)))
+                    await onProgress(.init(
+                        phase: phase,
+                        fraction: fraction,
+                        detail: "\(secondsLeft)s remaining",
+                        currentMbps: liveMbps,
+                        elapsed: elapsed
+                    ))
+                    previousBytes = currentBytes
+                    previousSampleTime = now
+
+                    let remaining = deadline.timeIntervalSinceNow
+                    if remaining > 0 {
+                        let sleepSeconds = min(Double(transferSampleNanoseconds) / 1_000_000_000, remaining)
+                        try? await Task.sleep(nanoseconds: UInt64(sleepSeconds * 1_000_000_000))
+                    }
+                }
+
+                group.cancelAll()
+                session.cancelAll()
+                var results: [TransferWorkerResult] = []
+                for await result in group { results.append(result) }
+                return results
+            }
+        } onCancel: {
+            session.cancelAll()
+        }
+
         try Task.checkCancellation()
-        return Double(totalBytes) * 8 / (transferWindow * 1_000_000)
+        try requireSpeedTestNetwork()
+        let expectedDirectionFailure = phase == .download
+            ? SpeedTestFailure.downloadFailed
+            : SpeedTestFailure.uploadFailed
+        guard totalBytes.total > 0,
+              outcomes.count == streamCount,
+              outcomes.allSatisfy({ !$0.failed && $0.bytes > 0 }),
+              slices.allSatisfy({ $0.duration > 0 }) else {
+            throw expectedDirectionFailure
+        }
+
+        let chronologicalMbps = slices.map { slice in
+            Double(slice.bytes) * 8 / (slice.duration * 1_000_000)
+        }
+        let sortedSlices = chronologicalMbps.sorted()
+        let discardLow = Int(floor(Double(sliceCount) * 0.30))
+        let discardHigh = Int(floor(Double(sliceCount) * 0.10))
+        let retained = sortedSlices.dropFirst(discardLow).dropLast(discardHigh)
+        let result = retained.reduce(0, +) / Double(retained.count)
+        guard result.isFinite, result > 0 else { throw expectedDirectionFailure }
+        return result
+    }
+
+    private static func pingURL(for base: URL) -> URL? {
+        if let range = rangeURL(for: base, byteCount: 1) {
+            return range
+        }
+        guard var components = URLComponents(url: base, resolvingAgainstBaseURL: false),
+              components.scheme?.lowercased() == "https" else { return nil }
+        components.queryItems = (components.queryItems ?? []) + [URLQueryItem(name: "bytes", value: "1")]
+        return components.url
     }
 
     private static func rangeURL(for base: URL, byteCount: Int) -> URL? {
         guard var components = URLComponents(url: base, resolvingAgainstBaseURL: false),
+              components.scheme?.lowercased() == "https",
               components.path.hasSuffix("/speedtest") else { return nil }
-        components.path += "/range/0-\(byteCount)"
+        components.path += "/range/0-\(max(0, byteCount - 1))"
         return components.url
     }
 
+    private static func parallelStreams(from urls: [URL]) -> [URL] {
+        guard !urls.isEmpty else { return [] }
+        return (0..<streamCount).map { urls[$0 % urls.count] }
+    }
+
     private static func randomPayload(count: Int) -> Data {
-        var generator = SystemRandomNumberGenerator()
-        return Data((0..<count).map { _ in UInt8.random(in: UInt8.min...UInt8.max, using: &generator) })
+        var data = Data(count: count)
+        data.withUnsafeMutableBytes { rawBuffer in
+            guard let bytes = rawBuffer.bindMemory(to: UInt8.self).baseAddress else { return }
+            var generator = SystemRandomNumberGenerator()
+            for index in 0..<count {
+                bytes[index] = UInt8.random(in: UInt8.min...UInt8.max, using: &generator)
+            }
+        }
+        return data
     }
 
     private static func requireSpeedTestNetwork() throws {
         guard NetworkMonitor.shared.speedTestAllowed else {
-            throw SpeedTestError.networkUnavailable
-        }
-    }
-
-    private enum SpeedTestError: LocalizedError {
-        case noServers
-        case latencyFailed
-        case downloadFailed
-        case uploadFailed
-        case networkUnavailable
-
-        var errorDescription: String? {
-            switch self {
-            case .noServers: "Could not reach a speed test server. Check your internet connection and try again."
-            case .latencyFailed: "Could not measure latency. Check your internet connection and try again."
-            case .downloadFailed: "The download test did not complete. Try again in a moment."
-            case .uploadFailed: "The upload test did not complete. Try again in a moment."
-            case .networkUnavailable: "Connect to Wi-Fi and an internet path to run a speed test."
-            }
+            throw SpeedTestFailure.networkUnavailable
         }
     }
 }

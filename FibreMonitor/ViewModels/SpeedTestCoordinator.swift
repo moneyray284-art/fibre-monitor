@@ -30,7 +30,7 @@ public final class SpeedTestCoordinator: ObservableObject {
     private var metricsSnapshot: MetricsSnapshot?
     private var smoothedDownloadMbps = 0.0
     private var smoothedUploadMbps = 0.0
-    private var speedScaleMax = 120.0
+    private var speedScaleMax = 1.0
 
     public init(viewModel: MonitorViewModel) {
         self.viewModel = viewModel
@@ -58,7 +58,7 @@ public final class SpeedTestCoordinator: ObservableObject {
 
     var speedScale: Double { speedScaleMax }
 
-    func startSpeedTest(gatewayURL: URL?) {
+    func startSpeedTest() {
         guard phase == .idle, viewModel.canRunSpeedTest else { return }
 
         metricsSnapshot = MetricsSnapshot(
@@ -79,7 +79,7 @@ public final class SpeedTestCoordinator: ObservableObject {
         let runID = UUID()
         activeRunID = runID
         let engineTask = Task.detached(priority: .userInitiated) {
-            try await SpeedTestEngine.runBenchmark(gatewayURL: gatewayURL) { [weak self] update in
+            try await SpeedTestEngine.runBenchmark { [weak self] update in
                 await MainActor.run {
                     self?.receive(update, runID: runID)
                 }
@@ -102,9 +102,9 @@ public final class SpeedTestCoordinator: ObservableObject {
         }
     }
 
-    func cancelSpeedTest(message: String? = nil) {
+    func cancelSpeedTest() {
         guard isRunning || activeTask != nil else { return }
-        errorMessage = message
+        errorMessage = nil
         activeTask?.cancel()
         completionTask?.cancel()
         restoreSnapshot()
@@ -126,16 +126,20 @@ public final class SpeedTestCoordinator: ObservableObject {
         }
         switch update.phase {
         case .download:
-            let sample = max(0, update.liveDownKbps / 1_000)
+            let rawSample = update.liveDownKbps / 1_000
+            guard rawSample.isFinite else { return }
+            let sample = max(0, rawSample)
             smoothedDownloadMbps = update.fraction >= 1
                 ? sample
                 : (smoothedDownloadMbps == 0 ? sample : smoothedDownloadMbps * 0.72 + sample * 0.28)
             speedScaleMax = max(speedScaleMax, smoothedDownloadMbps)
             next.liveDownKbps = smoothedDownloadMbps * 1_000
             next.testDownMbps = smoothedDownloadMbps
-            hasDownloadReading = true
+            hasDownloadReading = hasDownloadReading || sample > 0
         case .upload:
-            let sample = max(0, update.liveUpKbps / 1_000)
+            let rawSample = update.liveUpKbps / 1_000
+            guard rawSample.isFinite else { return }
+            let sample = max(0, rawSample)
             smoothedUploadMbps = update.fraction >= 1
                 ? sample
                 : (smoothedUploadMbps == 0 ? sample : smoothedUploadMbps * 0.72 + sample * 0.28)
@@ -144,7 +148,7 @@ public final class SpeedTestCoordinator: ObservableObject {
             next.liveUpKbps = smoothedUploadMbps * 1_000
             next.testDownMbps = smoothedDownloadMbps
             next.testUpMbps = smoothedUploadMbps
-            hasUploadReading = true
+            hasUploadReading = hasUploadReading || sample > 0
         case .ping:
             break
         case .idle:
@@ -190,8 +194,25 @@ public final class SpeedTestCoordinator: ObservableObject {
 
     private func finishFailedRun(_ error: Error, runID: UUID) {
         guard activeRunID == runID else { return }
-        errorMessage = error.localizedDescription
-        restoreSnapshot()
+        let message = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+        errorMessage = String((message.isEmpty ? "Speed test failed. Retry the test." : message).prefix(120))
+        completedRecord = nil
+        hasCompletedRun = false
+        measuredPingMs = nil
+        measuredJitterMs = nil
+        hasDownloadReading = false
+        hasUploadReading = false
+        smoothedDownloadMbps = 0
+        smoothedUploadMbps = 0
+        speedScaleMax = 1.0
+        progress = SpeedTestProgress(phase: .idle, detail: "Ready")
+        phase = .idle
+        isRunning = false
+        viewModel.setSpeedTestRunning(false)
+        viewModel.restoreActiveSpeedTestRecord(nil)
+        metricsSnapshot = nil
+        activeRunID = nil
+        clearTaskReferences()
     }
 
     private func restoreSnapshot() {
@@ -212,6 +233,8 @@ public final class SpeedTestCoordinator: ObservableObject {
         isRunning = false
         viewModel.setSpeedTestRunning(false)
         viewModel.restoreActiveSpeedTestRecord(snapshot?.activeRecord)
+        hasDownloadReading = false
+        hasUploadReading = false
         metricsSnapshot = nil
         activeRunID = nil
         clearTaskReferences()
@@ -227,7 +250,7 @@ public final class SpeedTestCoordinator: ObservableObject {
         hasUploadReading = false
         smoothedDownloadMbps = 0
         smoothedUploadMbps = 0
-        speedScaleMax = 120
+        speedScaleMax = 1.0
     }
 
     private func clearTaskReferences() {
