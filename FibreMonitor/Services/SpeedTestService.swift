@@ -171,7 +171,7 @@ private final class URLSessionTaskBox: @unchecked Sendable {
     }
 }
 
-private struct LatencyProbeSample: Sendable {
+struct LatencyProbeSample: Sendable {
     var rttMs: Double?
     var reusedConnection: Bool
 }
@@ -548,6 +548,7 @@ enum SpeedTestEngine {
     private static let transferWindow: TimeInterval = 8
     private static let probeCount = 10
     private static let probeWarmupCount = 2
+    private static let minimumLatencySampleCount = 4
     private static let probeSpacingNanoseconds: UInt64 = 110_000_000
     private static let transferSampleNanoseconds: UInt64 = 75_000_000
     private static let transferUITickInterval: TimeInterval = Double(transferSampleNanoseconds) / 1_000_000_000
@@ -762,20 +763,23 @@ enum SpeedTestEngine {
         }
 
         let warmSamples = Array(samples.dropFirst(probeWarmupCount))
-        guard warmSamples.count == 8,
-              let stats = Self.latencyStats(from: warmSamples),
+        guard let stats = Self.latencyStats(from: warmSamples),
               let jitterMs = stats.jitterMs else {
             throw SpeedTestFailure.latencyFailed
         }
         return (stats.pingMs, jitterMs)
     }
 
-    private static func latencyStats(from warmSamples: [LatencyProbeSample]) -> (pingMs: Double, jitterMs: Double?)? {
-        guard !warmSamples.isEmpty,
-              warmSamples.allSatisfy({ $0.reusedConnection && ($0.rttMs ?? 0) > 0 }) else { return nil }
-        let chronologicalRTTs = warmSamples.compactMap(\.rttMs)
+    static func latencyStats(from warmSamples: [LatencyProbeSample]) -> (pingMs: Double, jitterMs: Double?)? {
+        let chronologicalRTTs = warmSamples.compactMap { sample -> Double? in
+            guard sample.reusedConnection,
+                  let rttMs = sample.rttMs,
+                  rttMs.isFinite,
+                  rttMs > 0 else { return nil }
+            return rttMs
+        }
+        guard chronologicalRTTs.count >= minimumLatencySampleCount else { return nil }
         let sortedRTTs = chronologicalRTTs.sorted()
-        guard !sortedRTTs.isEmpty else { return nil }
         let pingIndex = min(sortedRTTs.count - 1, Int(floor(Double(sortedRTTs.count - 1) * 0.25)))
         let pingMs = sortedRTTs[pingIndex]
         let consecutiveDeltas = zip(chronologicalRTTs, chronologicalRTTs.dropFirst())
