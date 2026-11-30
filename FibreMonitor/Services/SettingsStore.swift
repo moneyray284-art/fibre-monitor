@@ -778,7 +778,7 @@ public final class SettingsStore: ObservableObject {
     }
 
     /// Records cumulative WAN counters. Counter deltas can catch up after a pause, but a gap of
-    /// at least 36 hours cannot be split accurately across the affected days.
+    /// more than 48 hours cannot be split accurately across the affected days.
     public func recordTrafficCounters(download: UInt64, upload: UInt64, for profileId: UUID, at date: Date = Date()) {
         let key = profileId.uuidString
         var usage = usageByProfile[key] ?? ProfileUsage()
@@ -791,7 +791,7 @@ public final class SettingsStore: ObservableObject {
             let finalDay = calendar.startOfDay(for: date)
             var daysMarked = 0
             let sampleGap = date.timeIntervalSince(previousSample)
-            if cursor < finalDay && sampleGap >= 36 * 60 * 60 {
+            if cursor < finalDay && sampleGap > 48 * 60 * 60 {
                 while cursor <= finalDay && daysMarked < 367 {
                     incompleteDays.insert(Self.dayKey(for: cursor))
                     daysMarked += 1
@@ -840,7 +840,7 @@ public final class SettingsStore: ObservableObject {
 
         usage.observedDayKeys = observedDays.sorted()
         usage.incompleteDayKeys = incompleteDays.sorted()
-        usage.partialTrackingVersion = 1
+        usage.partialTrackingVersion = 2
 
         usageByProfile[key] = usage
         saveUsage()
@@ -909,14 +909,14 @@ public final class SettingsStore: ObservableObject {
         let calendar = Calendar.current
         let today = calendar.startOfDay(for: Date())
         var anchorChanged = false
-        // Older builds marked every midnight-crossing sync gap as partial. The old data did not
-        // retain gap durations, so keep only the known first tracking day and today, then record
-        // precise >=36-hour gaps and counter resets going forward.
-        if usage.partialTrackingVersion == nil {
+        // Version 1 mixed first-day, counter-reset, and >=36-hour gap reasons in one set. Since
+        // it did not retain the reason for each marker, discard ambiguous old markers except the
+        // known first baseline day. New counter resets and >48-hour gaps are recorded precisely.
+        if (usage.partialTrackingVersion ?? 0) < 2 {
             let firstTrackingDay = usage.observedDayKeys?.min() ?? usage.days.keys.min()
-            incompleteDays = Set(incompleteDays.filter { $0 == firstTrackingDay || $0 == todayKey })
+            incompleteDays = Set(incompleteDays.filter { $0 == firstTrackingDay })
             usage.incompleteDayKeys = incompleteDays.sorted()
-            usage.partialTrackingVersion = 1
+            usage.partialTrackingVersion = 2
             anchorChanged = true
         }
         if usage.chartStartDayKey == nil {
@@ -1082,18 +1082,11 @@ public final class SettingsStore: ObservableObject {
     }
 
     private static func dayKey(for date: Date) -> String {
-        let parts = Calendar.current.dateComponents([.year, .month, .day], from: date)
-        return String(format: "%04d-%02d-%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0)
+        UsageCalendarDay.key(for: date)
     }
 
     private static func date(fromDayKey key: String) -> Date? {
-        let parts = key.split(separator: "-").compactMap { Int($0) }
-        guard parts.count == 3 else { return nil }
-        var components = DateComponents()
-        components.year = parts[0]
-        components.month = parts[1]
-        components.day = parts[2]
-        return Calendar.current.date(from: components)
+        UsageCalendarDay.date(from: key)
     }
 
     public func recordDetection(for profileId: UUID, model: String?, cfgMode: String?) {

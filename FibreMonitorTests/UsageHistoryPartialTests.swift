@@ -18,6 +18,7 @@ final class UsageHistoryPartialTests: XCTestCase {
         var lastSuccessfulSyncAt: Date?
         var observedDayKeys: [String]?
         var incompleteDayKeys: [String]?
+        var partialTrackingVersion: Int?
         var lastConnectionObservationAt: Date?
         var connectionInterruptions: [ConnectionInterruption]?
     }
@@ -56,7 +57,7 @@ final class UsageHistoryPartialTests: XCTestCase {
         let today = calendar.startOfDay(for: Date())
         let firstDay = calendar.date(byAdding: .day, value: -5, to: today)!
         let firstSample = calendar.date(bySettingHour: 8, minute: 0, second: 0, of: firstDay)!
-        let afterLongGap = firstSample.addingTimeInterval(40 * 60 * 60)
+        let afterLongGap = firstSample.addingTimeInterval(49 * 60 * 60)
         settings.recordTrafficCounters(download: 10_000_000_000, upload: 20_000_000_000, for: profile.id, at: firstSample)
         settings.recordTrafficCounters(download: 10_100_000_000, upload: 20_100_000_000, for: profile.id, at: afterLongGap)
 
@@ -98,6 +99,7 @@ final class UsageHistoryPartialTests: XCTestCase {
             lastSuccessfulSyncAt: dates.last,
             observedDayKeys: keys,
             incompleteDayKeys: keys,
+            partialTrackingVersion: nil,
             lastConnectionObservationAt: nil,
             connectionInterruptions: nil
         )
@@ -108,6 +110,138 @@ final class UsageHistoryPartialTests: XCTestCase {
         XCTAssertTrue(history.first(where: { calendar.isDate($0.date, inSameDayAs: dates[0]) })?.isPartial == true)
         XCTAssertFalse(history.first(where: { calendar.isDate($0.date, inSameDayAs: dates[1]) })?.isPartial ?? true)
         XCTAssertFalse(history.first(where: { calendar.isDate($0.date, inSameDayAs: dates[2]) })?.isPartial ?? true)
+    }
+
+    @MainActor
+    func testVersionOneMarkersAreMigratedWithoutChangingRecordedUsage() throws {
+        let (defaults, suite, settings, profile) = makeStore()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: Date())
+        let dates = (-4 ... -2).compactMap { calendar.date(byAdding: .day, value: $0, to: today) }
+        let keys = dates.map(dayKey)
+        let days = Dictionary(uniqueKeysWithValues: keys.map { ($0, LegacyDay(downloadBytes: 1_000, uploadBytes: 500)) })
+        let legacyUsage = LegacyProfileUsage(
+            lastDownloadCounter: 10_000,
+            lastUploadCounter: 20_000,
+            totalDownloadBytes: 3_000,
+            totalUploadBytes: 1_500,
+            days: days,
+            chartStartDayKey: keys[0],
+            lastCounterSampleAt: dates.last,
+            lastSuccessfulSyncAt: dates.last,
+            observedDayKeys: keys,
+            incompleteDayKeys: keys,
+            partialTrackingVersion: 1,
+            lastConnectionObservationAt: nil,
+            connectionInterruptions: nil
+        )
+        defaults.set(try JSONEncoder().encode([profile.id.uuidString: legacyUsage]), forKey: "data_usage_v1")
+
+        let upgraded = SettingsStore(defaults: defaults, passwordStore: InMemoryPasswordStore([profile.id.uuidString: "test-password"]))
+        let history = upgraded.dataUsageSummary.historicalDailyHistory
+        XCTAssertEqual(history.first(where: { calendar.isDate($0.date, inSameDayAs: dates[0]) })?.totalBytes, 1_500)
+        XCTAssertTrue(history.first(where: { calendar.isDate($0.date, inSameDayAs: dates[0]) })?.isPartial == true)
+        XCTAssertFalse(history.first(where: { calendar.isDate($0.date, inSameDayAs: dates[1]) })?.isPartial ?? true)
+        XCTAssertFalse(history.first(where: { calendar.isDate($0.date, inSameDayAs: dates[2]) })?.isPartial ?? true)
+    }
+
+    @MainActor
+    func testOnceDailyContinuousCountersCountFinishedDaysForForecast() {
+        let (defaults, suite, settings, profile) = makeStore()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: Date())
+        let firstDay = calendar.date(byAdding: .day, value: -5, to: today)!
+
+        for offset in 0 ... 4 {
+            let day = calendar.date(byAdding: .day, value: offset, to: firstDay)!
+            let sample = calendar.date(bySettingHour: 8, minute: 0, second: 0, of: day)!
+            let counter = UInt64(1_000 + offset * 1_000)
+            settings.recordTrafficCounters(download: counter, upload: counter, for: profile.id, at: sample)
+        }
+
+        let history = settings.dataUsageSummary.historicalDailyHistory
+        let finishedDays = (1 ... 4).compactMap { offset in
+            calendar.date(byAdding: .day, value: offset, to: firstDay)
+        }
+        XCTAssertTrue(finishedDays.allSatisfy { day in
+            history.first(where: { calendar.isDate($0.date, inSameDayAs: day) })?.isPartial == false
+        })
+
+        let forecast = NetworkInsightsAnalyzer.forecast(
+            history: history,
+            selectedMonth: today,
+            todayDownloadBytes: 0,
+            todayUploadBytes: 0,
+            now: Date(),
+            calendar: calendar
+        )
+        XCTAssertEqual(forecast.completedDayCount, 4)
+    }
+
+    @MainActor
+    func testExactly48HourGapDoesNotMarkFinishedDayPartial() {
+        let (defaults, suite, settings, profile) = makeStore()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let calendar = Calendar.current
+        let firstDay = calendar.date(byAdding: .day, value: -8, to: calendar.startOfDay(for: Date()))!
+        let firstSample = calendar.date(bySettingHour: 8, minute: 0, second: 0, of: firstDay)!
+        let secondSample = firstSample.addingTimeInterval(48 * 60 * 60)
+        settings.recordTrafficCounters(download: 1_000, upload: 1_000, for: profile.id, at: firstSample)
+        settings.recordTrafficCounters(download: 2_000, upload: 2_000, for: profile.id, at: secondSample)
+
+        let secondDay = calendar.startOfDay(for: secondSample)
+        XCTAssertFalse(settings.dataUsageSummary.historicalDailyHistory.first(where: {
+            calendar.isDate($0.date, inSameDayAs: secondDay)
+        })?.isPartial ?? true)
+    }
+
+    func testLocalDayKeysRoundTripWithoutWeekdayOrDateDrift() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "Australia/Sydney"))
+        let keys = ["2026-11-24", "2026-11-25", "2026-11-26"]
+        let dates = try keys.map { key in
+            try XCTUnwrap(UsageCalendarDay.date(from: key, calendar: calendar))
+        }
+
+        XCTAssertEqual(dates.map { UsageCalendarDay.key(for: $0, calendar: calendar) }, keys)
+        XCTAssertEqual(dates.map { UsageCalendarDay.dayNumber(for: $0, calendar: calendar) }, [24, 25, 26])
+        XCTAssertEqual(dates.map { calendar.component(.weekday, from: $0) }, [3, 4, 5])
+        XCTAssertNil(UsageCalendarDay.date(from: "2026-11-31", calendar: calendar))
+    }
+
+    func testDailyChartUsesUniqueLocalCalendarDatesAndLabels() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "Australia/Sydney"))
+        let selectedMonth = try XCTUnwrap(UsageCalendarDay.date(from: "2026-11-01", calendar: calendar))
+        let now = try XCTUnwrap(UsageCalendarDay.date(from: "2026-11-30", calendar: calendar))
+        let history = try ["2026-11-24", "2026-11-25", "2026-11-26"].map { key -> DailyUsagePoint in
+            let date = try XCTUnwrap(UsageCalendarDay.date(from: key, calendar: calendar))
+            return DailyUsagePoint(date: date, label: "", downloadBytes: 1_000, uploadBytes: 0)
+        }
+
+        let chart = DailyUsageChartData.make(
+            history: history,
+            todayDownloadBytes: 0,
+            todayUploadBytes: 0,
+            selectedMonth: selectedMonth,
+            now: now,
+            calendar: calendar
+        )
+
+        let actualKeys = chart.monthPoints.map { UsageCalendarDay.key(for: $0.date, calendar: calendar) }
+        XCTAssertEqual(actualKeys.count, 30)
+        XCTAssertEqual(Set(actualKeys).count, 30)
+        XCTAssertEqual(actualKeys.first, "2026-11-01")
+        XCTAssertEqual(actualKeys.last, "2026-11-30")
+        XCTAssertEqual(chart.monthPoints.map(\.label), (1 ... 30).map { String($0) })
+        let selectedDates = chart.monthPoints.filter { [24, 25, 26].contains(UsageCalendarDay.dayNumber(for: $0.date, calendar: calendar)) }
+        XCTAssertEqual(selectedDates.map { calendar.component(.weekday, from: $0.date) }, [3, 4, 5])
+        XCTAssertTrue(selectedDates.allSatisfy { $0.totalBytes == 1_000 })
     }
 
     @MainActor

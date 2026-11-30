@@ -624,7 +624,7 @@ private struct BillingRow: View {
     }
 }
 
-private struct DailyUsageChartData {
+struct DailyUsageChartData {
     let monthPoints: [DailyUsagePoint]
     let monthOptions: [Date]
     let chartTopGB: Double
@@ -645,7 +645,7 @@ private struct DailyUsageChartData {
         } + [currentMonth]).sorted(by: >)
 
         let historyByDate = Dictionary(
-            history.map { (calendar.startOfDay(for: $0.date), $0) },
+            history.map { (UsageCalendarDay.key(for: $0.date, calendar: calendar), $0) },
             uniquingKeysWith: { _, latest in latest }
         )
         let monthPoints: [DailyUsagePoint]
@@ -655,11 +655,13 @@ private struct DailyUsageChartData {
                 guard let date = calendar.date(byAdding: .day, value: dayNumber - 1, to: selectedMonthStart) else {
                     return nil
                 }
-                let saved = historyByDate[calendar.startOfDay(for: date)]
-                let isToday = calendar.isDateInToday(date)
+                let localDay = UsageCalendarDay.startOfDay(for: date, calendar: calendar)
+                let localDayKey = UsageCalendarDay.key(for: localDay, calendar: calendar)
+                let saved = historyByDate[localDayKey]
+                let isToday = calendar.isDate(localDay, inSameDayAs: now)
                 return DailyUsagePoint(
-                    date: date,
-                    label: String(dayNumber),
+                    date: localDay,
+                    label: String(UsageCalendarDay.dayNumber(for: localDay, calendar: calendar)),
                     downloadBytes: isToday && hasTodayUsage ? todayDownloadBytes : saved?.downloadBytes,
                     uploadBytes: isToday && hasTodayUsage ? todayUploadBytes : saved?.uploadBytes,
                     isPartial: isToday || saved?.isPartial == true
@@ -1164,7 +1166,8 @@ private struct UsageAnalyticsHeroCard: View {
     private var selectedUsageDetails: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 5) {
-                Text(selectedDate.formatted(.dateTime.weekday(.abbreviated).month(.wide).day().year()))
+                Text(UsageCalendarDay.startOfDay(for: selectedDate, calendar: calendar)
+                    .formatted(.dateTime.weekday(.abbreviated).month(.wide).day().year()))
                     .font(.caption.weight(.semibold).monospacedDigit())
                     .lineLimit(1)
                     .minimumScaleFactor(0.78)
