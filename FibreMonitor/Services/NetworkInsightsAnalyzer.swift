@@ -91,7 +91,11 @@ enum NetworkInsightsAnalyzer {
         let opticalDetail: String
         let opticalHint: String?
         if let rx = snapshot.rxPowerDbm {
-            if rx <= -27.0 || rx >= -7.0 {
+            if rx >= -7.0 {
+                opticalStatus = .critical
+                opticalDetail = String(format: "Optical RX is too strong at %.2f dBm; check for signal overload.", rx)
+                opticalHint = String(format: "Optical RX is too strong at %.1f dBm", rx)
+            } else if rx <= -27.0 {
                 opticalStatus = .critical
                 opticalDetail = String(format: "Optical RX is weak at %.2f dBm; inspect the fibre path and connectors.", rx)
                 opticalHint = String(format: "Optical RX is weak at %.1f dBm", rx)

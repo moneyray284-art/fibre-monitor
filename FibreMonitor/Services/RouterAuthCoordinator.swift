@@ -14,9 +14,14 @@ public actor RouterAuthCoordinator {
     private var sessionResetID: UUID?
     private var sessionResetTask: Task<Void, Never>?
 
-    public init(credentials: HuaweiOntClient.Credentials, transport: OntTransport) {
+    public init(
+        credentials: HuaweiOntClient.Credentials,
+        transport: OntTransport,
+        credentialsPreviouslyValidated: Bool = false
+    ) {
         self.credentials = credentials
         self.transport = transport
+        self.credentialsPreviouslyValidated = credentialsPreviouslyValidated
     }
 
     public func authenticate() async throws -> HuaweiOntClient.RouterIdentity? {
@@ -39,10 +44,14 @@ public actor RouterAuthCoordinator {
         }
 
         let loginCredentials = credentials
+        let startGeneration = sessionGeneration
         let task = Task { try await self.performLogin(using: loginCredentials) }
         loginTask = task
         do {
             try await task.value
+            guard !isUpdatingCredentials, sessionGeneration == startGeneration else {
+                throw CancellationError()
+            }
             loginTask = nil
             isAuthenticated = true
             credentialsPreviouslyValidated = true
@@ -50,17 +59,19 @@ public actor RouterAuthCoordinator {
             authFailure = nil
             return detectedIdentity
         } catch {
-            loginTask = nil
-            if let ontError = error as? OntError {
-                switch ontError {
-                case .loginTemporarilyLocked:
-                    authFailure = .temporarilyLocked(retryAt: Date().addingTimeInterval(65))
-                case .loginRejected:
-                    authFailure = credentialsPreviouslyValidated
-                        ? .temporarilyLocked(retryAt: Date().addingTimeInterval(65))
-                        : .invalidCredentials
-                default:
-                    break
+            if sessionGeneration == startGeneration {
+                loginTask = nil
+                if !isUpdatingCredentials, let ontError = error as? OntError {
+                    switch ontError {
+                    case .loginTemporarilyLocked:
+                        authFailure = .temporarilyLocked(retryAt: Date().addingTimeInterval(65))
+                    case .loginRejected:
+                        authFailure = credentialsPreviouslyValidated
+                            ? .temporarilyLocked(retryAt: Date().addingTimeInterval(5))
+                            : .invalidCredentials
+                    default:
+                        break
+                    }
                 }
             }
             throw error
@@ -131,6 +142,7 @@ public actor RouterAuthCoordinator {
         isAuthenticated = false
         detectedIdentity = nil
         sessionGeneration &+= 1
+        await resetRouterCookies()
     }
 
     public func finishSessionClose() {
@@ -145,6 +157,15 @@ public actor RouterAuthCoordinator {
         return true
     }
 
+    public func clearInvalidCredentialsForRetry() async {
+        guard authFailure != nil else { return }
+        authFailure = nil
+        isAuthenticated = false
+        detectedIdentity = nil
+        sessionGeneration &+= 1
+        await resetRouterCookies()
+    }
+
     public func updateCredentials(_ newCredentials: HuaweiOntClient.Credentials) async {
         isUpdatingCredentials = true
         if let loginTask {
@@ -152,9 +173,12 @@ public actor RouterAuthCoordinator {
             _ = try? await loginTask.value
         }
         loginTask = nil
+        let credentialsChanged = newCredentials != credentials
         credentials = newCredentials
         isAuthenticated = false
-        credentialsPreviouslyValidated = false
+        if credentialsChanged {
+            credentialsPreviouslyValidated = false
+        }
         sessionGeneration &+= 1
         authFailure = nil
         detectedIdentity = nil

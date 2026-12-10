@@ -32,7 +32,7 @@
 		<true/>
 		<key>NSAllowsArbitraryLoads</key>
 		<true/>
-	</dict>
+</dict>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>LinkWave connects to your fibre router on the local network to show its speed, signal and connected devices.</string>
 	<key>NSBonjourServices</key>
@@ -65,5 +65,7 @@
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
+	<key>NSSupportsLiveActivities</key>
+	<true/>
 </dict>
 </plist>

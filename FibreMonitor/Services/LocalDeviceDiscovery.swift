@@ -253,8 +253,9 @@ public final class LocalDeviceNameDiscovery {
     }
 
     private static func normalizedIP(_ value: String) -> String {
-        value.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        return trimmed.split(separator: "%", maxSplits: 1).first.map(String.init) ?? trimmed
     }
 
     private static func isIPv4(_ value: String) -> Bool {
@@ -269,8 +270,13 @@ public final class LocalDeviceNameDiscovery {
 private final class SSDPFriendlyNameParser: NSObject, XMLParserDelegate {
     private(set) var name = ""
     private var isReadingFriendlyName = false
+    private var didFinishFirstName = false
 
     func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]) {
+        guard !didFinishFirstName else {
+            isReadingFriendlyName = false
+            return
+        }
         isReadingFriendlyName = elementName.caseInsensitiveCompare("friendlyName") == .orderedSame
     }
 
@@ -279,7 +285,10 @@ private final class SSDPFriendlyNameParser: NSObject, XMLParserDelegate {
     }
 
     func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName qName: String?) {
-        if elementName.caseInsensitiveCompare("friendlyName") == .orderedSame { isReadingFriendlyName = false }
+        if isReadingFriendlyName, elementName.caseInsensitiveCompare("friendlyName") == .orderedSame {
+            isReadingFriendlyName = false
+            didFinishFirstName = true
+        }
     }
 }
 

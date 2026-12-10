@@ -1,0 +1,57 @@
+import XCTest
+@testable import FibreMonitor
+
+final class WidgetSnapshotTests: XCTestCase {
+    func testNewSnapshotFieldsEncodeAndDecode() throws {
+        let snapshot = RouterSnapshot(routerName: "Home", monthDownloadBytes: 100, monthUploadBytes: 20,
+                                      monthTotalBytes: 120, dailyAverageBytes: 6)
+        let data = try JSONEncoder().encode(snapshot)
+        let decoded = try JSONDecoder().decode(RouterSnapshot.self, from: data)
+        XCTAssertEqual(decoded.routerName, "Home")
+        XCTAssertEqual(decoded.monthDownloadBytes, 100)
+        XCTAssertEqual(decoded.monthUploadBytes, 20)
+        XCTAssertEqual(decoded.monthTotalBytes, 120)
+        XCTAssertEqual(decoded.dailyAverageBytes, 6)
+    }
+
+    func testOldSnapshotDefaultsAddedFields() throws {
+        let data = Data(#"{"todayDownloadBytes":4,"todayUploadBytes":5,"todayTotalBytes":9,"onlineClientCount":1,"updatedAt":0}"#.utf8)
+        let decoded = try JSONDecoder().decode(RouterSnapshot.self, from: data)
+        XCTAssertNil(decoded.routerName)
+        XCTAssertEqual(decoded.monthDownloadBytes, 0)
+        XCTAssertEqual(decoded.monthUploadBytes, 0)
+        XCTAssertEqual(decoded.monthTotalBytes, 0)
+        XCTAssertNil(decoded.dailyAverageBytes)
+    }
+
+    @MainActor
+    func testLiveActivityPreferenceDefaultsOffAndPersists() throws {
+        let suite = "dev.mattdev0.fibremonitor.widgettests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = SettingsStore(defaults: defaults, passwordStore: InMemoryPasswordStore())
+        XCTAssertFalse(settings.liveActivityEnabled)
+        settings.liveActivityEnabled = true
+        XCTAssertTrue(SettingsStore(defaults: defaults, passwordStore: InMemoryPasswordStore()).liveActivityEnabled)
+    }
+
+    @MainActor
+    func testDailyAverageUsesTrackedMonthDays() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone.current
+        let day10 = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 12, day: 10, hour: 12)))
+        let day9 = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 12, day: 9, hour: 12)))
+        let summary = DataUsageSummary(
+            todayDownloadBytes: 200,
+            todayUploadBytes: 100,
+            monthDownloadBytes: 500,
+            monthUploadBytes: 100,
+            historicalDailyHistory: [
+                DailyUsagePoint(date: day9, label: "9", downloadBytes: 300, uploadBytes: 0),
+                DailyUsagePoint(date: day10, label: "10", downloadBytes: 200, uploadBytes: 100)
+            ]
+        )
+        XCTAssertEqual(RouterSnapshotCache.dailyAverage(for: summary, monthTotal: 600, at: day10), 300)
+        XCTAssertNil(RouterSnapshotCache.dailyAverage(for: DataUsageSummary(), monthTotal: 0, at: day10))
+    }
+}

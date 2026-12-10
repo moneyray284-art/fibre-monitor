@@ -54,10 +54,15 @@ enum LinkWaveBackgroundRefresh {
               profile.resolvedRouterType == .huaweiONT,
               settings.isConfigured else { return false }
 
+        // Skip router polling immediately when off Wi-Fi so background tasks finish
+        // cleanly instead of waiting for local-network timeouts.
+        guard LocalWiFiAddress.currentIPv4Address() != nil else { return true }
+
         let provider = RouterProviderFactory.make(
             profile: profile,
             credentials: settings.credentials,
-            transport: URLSessionOntTransport()
+            transport: URLSessionOntTransport(),
+            credentialsPreviouslyValidated: settings.dataUsageSummary.lastSuccessfulSyncAt != nil
         )
         do {
             let traffic = try await provider.pollTraffic(now: Date())

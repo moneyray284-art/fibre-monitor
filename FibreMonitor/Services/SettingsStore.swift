@@ -247,6 +247,7 @@ public final class SettingsStore: ObservableObject {
         static let lightThemePalette = "app_theme_palette_light_v1"
         static let darkThemePalette = "app_theme_palette_dark_v1"
         static let hapticLevel = "app_haptic_level_v1"
+        static let liveActivityEnabled = "live_activity_enabled_v1"
         static let appIconChoice = "app_icon_choice"
         static let autoMatchAppIcon = "auto_match_app_icon"
         static let dataUsage = "data_usage_v1"
@@ -298,6 +299,9 @@ public final class SettingsStore: ObservableObject {
     }
     @Published public var hapticLevel: HapticLevel {
         didSet { defaults.set(hapticLevel.rawValue, forKey: Keys.hapticLevel) }
+    }
+    @Published public var liveActivityEnabled: Bool {
+        didSet { defaults.set(liveActivityEnabled, forKey: Keys.liveActivityEnabled) }
     }
     @Published public var appIconChoice: AppIconChoice {
         didSet { defaults.set(appIconChoice.rawValue, forKey: Keys.appIconChoice) }
@@ -431,7 +435,7 @@ public final class SettingsStore: ObservableObject {
         if let sharedDefaults {
             self.sharedDefaults = sharedDefaults
         } else if defaults === UserDefaults.standard {
-            self.sharedDefaults = UserDefaults(suiteName: RouterSnapshotCache.appGroupID) ?? defaults
+            self.sharedDefaults = UserDefaults(suiteName: AppGroupResolver.resolve()) ?? defaults
         } else {
             self.sharedDefaults = defaults
         }
@@ -476,6 +480,7 @@ public final class SettingsStore: ObservableObject {
         self.darkThemePalette = darkPalette
         defaults.set(logoColor.rawValue, forKey: Keys.logoColor)
         self.hapticLevel = HapticLevel(rawValue: defaults.string(forKey: Keys.hapticLevel) ?? "") ?? .light
+        self.liveActivityEnabled = defaults.object(forKey: Keys.liveActivityEnabled) as? Bool ?? false
         if let data = defaults.data(forKey: Keys.dataUsage),
            let decoded = try? JSONDecoder().decode([String: ProfileUsage].self, from: data) {
             self.usageByProfile = decoded
@@ -979,8 +984,14 @@ public final class SettingsStore: ObservableObject {
         let nextSummary = DataUsageSummary(
             todayDownloadBytes: usage.days[todayKey]?.downloadBytes ?? 0,
             todayUploadBytes: usage.days[todayKey]?.uploadBytes ?? 0,
-            monthDownloadBytes: monthDays.reduce(0) { $0 + $1.downloadBytes },
-            monthUploadBytes: monthDays.reduce(0) { $0 + $1.uploadBytes },
+            monthDownloadBytes: monthDays.reduce(0) { sum, day in
+                let result = sum.addingReportingOverflow(day.downloadBytes)
+                return result.overflow ? UInt64.max : result.partialValue
+            },
+            monthUploadBytes: monthDays.reduce(0) { sum, day in
+                let result = sum.addingReportingOverflow(day.uploadBytes)
+                return result.overflow ? UInt64.max : result.partialValue
+            },
             totalDownloadBytes: usage.totalDownloadBytes,
             totalUploadBytes: usage.totalUploadBytes,
             lastSuccessfulSyncAt: usage.lastSuccessfulSyncAt,

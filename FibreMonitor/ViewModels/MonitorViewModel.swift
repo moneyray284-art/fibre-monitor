@@ -145,7 +145,12 @@ public final class MonitorViewModel: ObservableObject {
         self.settings = settings
         self.transport = transport
         self.requiresWiFiPath = transport.requiresWiFiForRouterRequests
-        self.client = RouterProviderFactory.make(profile: settings.activeProfile, credentials: settings.credentials, transport: transport)
+        self.client = RouterProviderFactory.make(
+            profile: settings.activeProfile,
+            credentials: settings.credentials,
+            transport: transport,
+            credentialsPreviouslyValidated: settings.dataUsageSummary.lastSuccessfulSyncAt != nil
+        )
         self.isConnectedToWiFi = !transport.requiresWiFiForRouterRequests || networkMonitor.isConnectedToWiFi
         self.hasInternetPath = !transport.requiresWiFiForRouterRequests || networkMonitor.hasInternetPath
         self.awaitingRouterSelection = settings.profiles.count >= 2
@@ -165,6 +170,10 @@ public final class MonitorViewModel: ObservableObject {
         settings.$profiles
             .dropFirst()
             .sink { [weak self] _ in self?.scheduleSettingsConfigurationCheck() }
+            .store(in: &settingsCancellables)
+        settings.$liveActivityEnabled
+            .dropFirst()
+            .sink { [weak self] _ in self?.refreshLiveActivity(force: true) }
             .store(in: &settingsCancellables)
         settings.$routerCredentialsRevision
             .dropFirst()
@@ -204,6 +213,7 @@ public final class MonitorViewModel: ObservableObject {
             resetReachabilityFailures()
             cancelRouterRecovery()
             fullRefreshTask?.cancel()
+            refreshLiveActivity(force: true)
             let provider = client
             Task { await provider.suspendForNetworkLoss() }
             return
@@ -211,6 +221,11 @@ public final class MonitorViewModel: ObservableObject {
 
         guard settings.isConfigured, !isLoggedOut else { return }
         isWiFiRecoveryPending = true
+        if connectionState == .invalidCredentials || connectionState == .temporarilyLocked {
+            isRouterLoginPaused = false
+            didAttemptAutomaticRouterRecovery = false
+            cancelRouterRecovery()
+        }
         isConnected = false
         isAuthenticated = false
         isConnectionFailure = false
@@ -371,6 +386,7 @@ public final class MonitorViewModel: ObservableObject {
         isForegroundSessionReady = false
         cancelRouterRecovery()
         RouterSnapshotCache.updateUsage(summary: settings.dataUsageSummary, at: Date())
+        refreshLiveActivity(force: true)
         resetReachabilityFailures()
         await client.logout()
     }
@@ -401,6 +417,7 @@ public final class MonitorViewModel: ObservableObject {
 
     public func setSpeedTestRunning(_ running: Bool) {
         isSpeedTestRunning = running
+        refreshLiveActivity(force: true)
     }
 
     func clearActiveSpeedTestRecord() {
@@ -468,6 +485,7 @@ public final class MonitorViewModel: ObservableObject {
             isConnected = true
             isAuthenticated = true
             connectionState = .connected
+            refreshLiveActivity()
         } catch {
             guard !Self.isCancellationError(error),
                   settings.activeProfile?.id == profileId,
@@ -478,6 +496,38 @@ public final class MonitorViewModel: ObservableObject {
             }
             // Other transient polling errors stay quiet; an explicit sync owns those banners.
         }
+    }
+
+    private func refreshLiveActivity(force: Bool = false) {
+        #if canImport(ActivityKit)
+        if #available(iOS 16.1, *) {
+            let name = settings.activeProfile?.routerName ?? settings.activeProfile?.name ?? "LinkWave"
+            let enabled = settings.liveActivityEnabled
+            let connected = isConnected && !isLoggedOut
+            let downloadMbps = traffic.downloadMbps
+            let uploadMbps = traffic.uploadMbps
+            let snapshot = RouterSnapshotCache.load()
+            let speedTestActive = isSpeedTestRunning
+            Task {
+                await LiveActivityManager.shared.update(
+                    enabled: enabled,
+                    connected: connected,
+                    routerName: name,
+                    downloadMbps: downloadMbps,
+                    uploadMbps: uploadMbps,
+                    snapshot: snapshot,
+                    speedTestActive: speedTestActive,
+                    force: force
+                )
+            }
+        }
+        #endif
+    }
+
+    private func endLiveActivity() async {
+        #if canImport(ActivityKit)
+        if #available(iOS 16.1, *) { await LiveActivityManager.shared.endAll() }
+        #endif
     }
 
     private func acceptTraffic(_ sample: TrafficState, sampledAt: Date, profileId: UUID?) {
@@ -504,6 +554,7 @@ public final class MonitorViewModel: ObservableObject {
         connectionState = .offline
         isRefreshing = false
         resetReachabilityFailures()
+        await endLiveActivity()
         await client.logout()
         Haptics.impact(.light)
         actionMessage = "Logged out of router."
@@ -530,11 +581,17 @@ public final class MonitorViewModel: ObservableObject {
         isLoggedOut = false
         awaitingRouterSelection = false
 
+        await endLiveActivity()
         await client.logout()
         settings.selectProfile(profile.id)
         lastObservedRouterConfiguration = currentRouterConfiguration
         hydrateCachedRouterData()
-        client = RouterProviderFactory.make(profile: settings.activeProfile, credentials: settings.credentials, transport: transport)
+        client = RouterProviderFactory.make(
+            profile: settings.activeProfile,
+            credentials: settings.credentials,
+            transport: transport,
+            credentialsPreviouslyValidated: settings.dataUsageSummary.lastSuccessfulSyncAt != nil
+        )
         await client.switchCredentials(settings.credentials)
         routerConfigurationReadyForSync = true
         await syncRouter()
@@ -619,7 +676,8 @@ public final class MonitorViewModel: ObservableObject {
                 self.client = RouterProviderFactory.make(
                     profile: self.settings.activeProfile,
                     credentials: self.settings.credentials,
-                    transport: self.transport
+                    transport: self.transport,
+                    credentialsPreviouslyValidated: self.settings.dataUsageSummary.lastSuccessfulSyncAt != nil
                 )
                 self.lastObservedRouterConfiguration = self.currentRouterConfiguration
                 self.routerConfigurationReadyForSync = true
@@ -652,7 +710,12 @@ public final class MonitorViewModel: ObservableObject {
         errorMessage = nil
         isConnectionFailure = false
         routerConfigurationReadyForSync = false
-        client = RouterProviderFactory.make(profile: settings.activeProfile, credentials: settings.credentials, transport: transport)
+        client = RouterProviderFactory.make(
+            profile: settings.activeProfile,
+            credentials: settings.credentials,
+            transport: transport,
+            credentialsPreviouslyValidated: settings.dataUsageSummary.lastSuccessfulSyncAt != nil
+        )
         await client.switchCredentials(settings.credentials)
         routerConfigurationReadyForSync = true
         await syncRouter()
@@ -716,6 +779,16 @@ public final class MonitorViewModel: ObservableObject {
         guard routerRequestsAllowed else { return }
         isLoggedOut = false
         resetReachabilityFailures()
+
+        if forceReauthIfNeeded,
+           retryPolicy == .wifiReconnect
+            || ((connectionState == .invalidCredentials || connectionState == .temporarilyLocked)
+                && settings.dataUsageSummary.lastSuccessfulSyncAt != nil) {
+            isRouterLoginPaused = false
+            didAttemptAutomaticRouterRecovery = false
+            cancelRouterRecovery()
+            await client.clearInvalidCredentialsForRetry()
+        }
 
         if forceReauthIfNeeded,
            (!isAuthenticated || !isConnected || connectionState == .offline),
@@ -959,12 +1032,14 @@ public final class MonitorViewModel: ObservableObject {
                 routerHost: settings.activeProfile?.host,
                 routerProfileID: profileID?.uuidString,
                 routerModel: health.model.isEmpty ? settings.activeProfile?.detectedModel : health.model,
+                routerName: settings.activeProfile?.routerName ?? settings.activeProfile?.name,
                 summary: settings.dataUsageSummary,
                 onlineClientCount: hasLoadedDeviceList ? cachedOnlineDeviceCount : nil,
                 offlineClientCount: hasLoadedDeviceList ? cachedOfflineDeviceCount : nil,
                 pppoeUptimeSeconds: wan.connectionType.lowercased().contains("pppoe") ? wan.uptimeSeconds : nil,
                 at: syncDate
             )
+            refreshLiveActivity(force: true)
         } catch {
             guard syncGeneration == routerConfigurationGeneration else { return }
             if error is CancellationError || Self.isCancellationError(error) { return }
@@ -985,6 +1060,7 @@ public final class MonitorViewModel: ObservableObject {
                 connectionState = .offline
                 errorMessage = Self.describe(error, host: settings.host)
                 recordReachabilityFailureIfNeeded()
+                refreshLiveActivity(force: true)
             }
         }
     }
@@ -1023,6 +1099,7 @@ public final class MonitorViewModel: ObservableObject {
         isForegroundSessionReady = false
         isRouterLoginPaused = true
         resetReachabilityFailures()
+        refreshLiveActivity(force: true)
 
         switch failure {
         case .invalidCredentials:

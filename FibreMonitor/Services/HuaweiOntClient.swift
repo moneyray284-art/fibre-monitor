@@ -36,10 +36,18 @@ public actor HuaweiOntClient {
     private var traffic = TrafficState()
     private let maxHistory = 60
 
-    public init(credentials: Credentials, transport: OntTransport = URLSessionOntTransport()) {
+    public init(
+        credentials: Credentials,
+        transport: OntTransport = URLSessionOntTransport(),
+        credentialsPreviouslyValidated: Bool = false
+    ) {
         self.credentials = credentials
         self.transport = transport
-        self.authCoordinator = RouterAuthCoordinator(credentials: credentials, transport: transport)
+        self.authCoordinator = RouterAuthCoordinator(
+            credentials: credentials,
+            transport: transport,
+            credentialsPreviouslyValidated: credentialsPreviouslyValidated
+        )
     }
 
     public func update(credentials new: Credentials) async {
@@ -117,6 +125,11 @@ public actor HuaweiOntClient {
         await transport.cancelPendingRequests()
     }
 
+    public func clearInvalidCredentialsForRetry() async {
+        loggedIn = false
+        await authCoordinator.clearInvalidCredentialsForRetry()
+    }
+
     /// Sends a data request, logging in first if needed and once more if the session expired.
     /// Full HTML pages are checked for `expect` (text the real page always contains), because
     /// an expired session answers with the login page instead.
@@ -175,13 +188,36 @@ public actor HuaweiOntClient {
         guard request.path.contains("/html/amp/wlanbasic/set.cgi"),
               request.path.contains("RequestFile=html/amp/wlanbasic/WlanBasic.asp"),
               request.form.contains(where: { $0.0 == "x.X_HW_Token" }) else { return request }
-        let page = try await fetchWlanBasicPage()
+        let suffix = Self.wlanBandSuffix(forRequestPath: request.path)
+        let page = try await fetchWlanBasicPageWithFallback(suffix: suffix)
         let token = try Self.wlanPageToken(in: page)
         var refreshed = request
         refreshed.form = refreshed.form.map { key, value in
             key == "x.X_HW_Token" ? (key, token) : (key, value)
         }
         return refreshed
+    }
+
+    private func fetchWlanBasicPageWithFallback(suffix: String) async throws -> String {
+        guard !suffix.isEmpty else { return try await fetchWlanBasicPage() }
+        do {
+            return try await fetchWlanBasicPage(suffix: suffix)
+        } catch {
+            if error is CancellationError { throw error }
+            return try await fetchWlanBasicPage()
+        }
+    }
+
+    private static func wlanBandSuffix(forRequestPath path: String) -> String {
+        if path.contains("WiFi.Radio.1") { return "?2G" }
+        if path.contains("WiFi.Radio.2") { return "?5G" }
+        if let range = path.range(of: "WLANConfiguration.") {
+            let digits = path[range.upperBound...].prefix { $0.isNumber }
+            if let index = Int(digits), (1...8).contains(index) {
+                return index <= 4 ? "?2G" : "?5G"
+            }
+        }
+        return ""
     }
 
     private static func isExpiredSessionError(_ error: Error) -> Bool {
@@ -1112,7 +1148,8 @@ public actor HuaweiOntClient {
         if !enabled && !before.radios.contains(where: { $0.index != index && $0.enabled }) {
             throw OntError.lastRadio
         }
-        let page = try await fetchWlanBasicPage()
+        let bandSuffix = index == 1 ? "?2G" : "?5G"
+        let page = try await fetchWlanBasicPageWithFallback(suffix: bandSuffix)
         let token = try Self.wlanPageToken(in: page)
         let flag = enabled ? "1" : "0"
         let request = OntRequest(.post,
@@ -1123,7 +1160,7 @@ public actor HuaweiOntClient {
             timeoutInterval: 2.0
         )
         do {
-            _ = try await sendAuthenticated(request)
+            _ = try await checkedWifiWrite(request, token: token)
         } catch let error as URLError where Self.isTransientWifiWriteError(error) {
             // A successful radio change can interrupt its own response. Continue to read back.
         }

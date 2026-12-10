@@ -20,14 +20,19 @@ targets:
       - path: FibreMonitor
         excludes:
           - Resources/Outfit-Variable.ttf
+      - path: LinkWaveShared
     resources:
       - path: FibreMonitor/Resources/Outfit-Variable.ttf
+    dependencies:
+      - target: LinkWaveWidget
+        embed: true
     # No `info:` block: XcodeGen would regenerate Info.plist from defaults and drop
     # the launch screen key (the app then runs letterboxed) and the network settings.
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.mattdev0.fibremonitor
         INFOPLIST_FILE: FibreMonitor/Resources/Info.plist
+        CODE_SIGN_ENTITLEMENTS: FibreMonitor/Resources/FibreMonitor.entitlements
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: "AppIconOrange AppIconBlue AppIconPurple AppIconGreen AppIconLaunchArcs AppIconMonogramI AppIconArcsI AppIconLinkRing AppIconWavefrontW AppIconLaunchArcsCyan AppIconLaunchArcsSky AppIconLaunchArcsMint AppIconLaunchArcsEmerald AppIconLaunchArcsIndigo AppIconLaunchArcsViolet AppIconLaunchArcsRose AppIconLaunchArcsAmber AppIconMonogramICyan AppIconMonogramISky AppIconMonogramIMint AppIconMonogramIEmerald AppIconMonogramIIndigo AppIconMonogramIViolet AppIconMonogramIRose AppIconMonogramIAmber AppIconArcsICyan AppIconArcsISky AppIconArcsIMint AppIconArcsIEmerald AppIconArcsIIndigo AppIconArcsIViolet AppIconArcsIRose AppIconArcsIAmber AppIconLinkRingCyan AppIconLinkRingSky AppIconLinkRingMint AppIconLinkRingEmerald AppIconLinkRingIndigo AppIconLinkRingViolet AppIconLinkRingRose AppIconLinkRingAmber AppIconWavefrontWCyan AppIconWavefrontWSky AppIconWavefrontWMint AppIconWavefrontWEmerald AppIconWavefrontWIndigo AppIconWavefrontWViolet AppIconWavefrontWRose AppIconWavefrontWAmber"
         ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS: YES
@@ -38,6 +43,20 @@ targets:
       configs:
         Release:
           SWIFT_OPTIMIZATION_LEVEL: "-O"
+  LinkWaveWidget:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - path: LinkWaveWidget
+      - path: LinkWaveShared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.mattdev0.fibremonitor.widget
+        CODE_SIGN_ENTITLEMENTS: LinkWaveWidget/LinkWaveWidget.entitlements
+        INFOPLIST_FILE: LinkWaveWidget/Info.plist
+        GENERATE_INFOPLIST_FILE: false
+        SKIP_INSTALL: true
   FibreMonitorTests:
     type: bundle.unit-test
     platform: iOS

@@ -1,4 +1,7 @@
 import SwiftUI
+#if canImport(ActivityKit)
+import ActivityKit
+#endif
 
 public struct SettingsTabView: View {
     @ObservedObject var viewModel: MonitorViewModel
@@ -279,6 +282,22 @@ public struct SettingsTabView: View {
 
     private var preferencesSection: some View {
         Section {
+            #if canImport(ActivityKit)
+            if #available(iOS 16.1, *) {
+                Toggle(isOn: $settings.liveActivityEnabled) {
+                    Label {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("Live Activity")
+                            Text("Shows live speed, optical signal, and today’s usage on the Lock Screen and Dynamic Island while connected.")
+                                .font(.caption).foregroundStyle(palette.textSecondary.color)
+                        }
+                    } icon: { Image(systemName: "waveform.path") }
+                }
+                if settings.liveActivityEnabled, !ActivityAuthorizationInfo().areActivitiesEnabled {
+                    Text("Live Activities are disabled in iOS Settings.").font(.caption).foregroundStyle(palette.textSecondary.color)
+                }
+            }
+            #endif
             Menu {
                 ForEach(HapticLevel.allCases) { option in
                     Button {

@@ -114,6 +114,7 @@ public struct MainTabView: View {
             case .inactive:
                 pauseForegroundMonitoring(logout: false)
             case .background:
+                LinkWaveBackgroundRefresh.scheduleNext()
                 pauseForegroundMonitoring(logout: true)
             default:
                 pauseForegroundMonitoring(logout: false)

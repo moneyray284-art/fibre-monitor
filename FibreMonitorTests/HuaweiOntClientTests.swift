@@ -287,6 +287,65 @@ final class RouterPagesTests: XCTestCase {
         XCTAssertEqual(h.cpuPercent, 23)
         XCTAssertEqual(t.paths().filter { $0 == "/login.cgi" }.count, 2)
     }
+
+    func testPreviouslyValidatedCredentialsTreatRejectionAsTemporaryLockout() async {
+        let t = router()
+        t.on("/login.cgi", Fixtures.loginPage)
+        let client = HuaweiOntClient(credentials: creds, transport: t, credentialsPreviouslyValidated: true)
+
+        do { _ = try await client.pollTraffic(); XCTFail("expected rejection") } catch {
+            XCTAssertEqual(error as? OntError, .loginRejected)
+        }
+        let failure = await client.loginFailure()
+        if case .temporarilyLocked? = failure {
+            // Expected: previously validated credentials should not permanently latch invalidCredentials.
+        } else {
+            XCTFail("expected temporarilyLocked failure, got \(String(describing: failure))")
+        }
+    }
+
+    func testClearInvalidCredentialsForRetryAllowsFreshLogin() async throws {
+        let t = router()
+        t.on("/login.cgi", Fixtures.loginPage, Fixtures.loginOk)
+        t.on("/html/bbsp/common/get_wan_list_pppwanstat.asp", Fixtures.pppStats(sent: "1", received: "2"))
+        let client = HuaweiOntClient(credentials: creds, transport: t)
+
+        do { _ = try await client.pollTraffic(); XCTFail("expected rejection") } catch {
+            XCTAssertEqual(error as? OntError, .loginRejected)
+        }
+        await client.clearInvalidCredentialsForRetry()
+        _ = try await client.pollTraffic()
+        XCTAssertEqual(t.paths().filter { $0 == "/login.cgi" }.count, 2)
+    }
+
+    func testClearInvalidCredentialsForRetryAlsoClearsTemporaryLockout() async throws {
+        let t = router()
+        t.on("/login.cgi", Fixtures.loginPage, Fixtures.loginOk)
+        t.on("/html/bbsp/common/get_wan_list_pppwanstat.asp", Fixtures.pppStats(sent: "1", received: "2"))
+        let client = HuaweiOntClient(credentials: creds, transport: t, credentialsPreviouslyValidated: true)
+
+        do { _ = try await client.pollTraffic(); XCTFail("expected rejection") } catch {
+            XCTAssertEqual(error as? OntError, .loginRejected)
+        }
+        await client.clearInvalidCredentialsForRetry()
+        _ = try await client.pollTraffic()
+        XCTAssertEqual(t.paths().filter { $0 == "/login.cgi" }.count, 2)
+    }
+
+    func testSetRadioReportsPermissionDeniedInsteadOfNotConfirmed() async {
+        let t = router()
+        t.on("/html/amp/common/wlan_list.asp", Fixtures.wlanList(radio1: true, radio2: true))
+        t.on("/html/amp/wlanbasic/WlanBasic.asp", Fixtures.gnmtnWlanBasic())
+        t.on("/html/amp/wlanbasic/set.cgi", "<html>Err_No_Right</html>")
+        let client = HuaweiOntClient(credentials: creds, transport: t)
+
+        do {
+            _ = try await client.setRadio(2, enabled: false)
+            XCTFail("expected permission denied")
+        } catch {
+            XCTAssertEqual(error as? OntError, .wifiModificationNotAllowed)
+        }
+    }
 }
 
 final class DiagnosticsAndDeleteTests: XCTestCase {

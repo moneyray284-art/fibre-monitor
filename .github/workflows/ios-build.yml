@@ -120,19 +120,21 @@ jobs:
           echo "LINKWAVE_IPA_NAME=LinkWave-v$VERSION.ipa" >> "$GITHUB_ENV"
           echo "Version: $VERSION ($BUILD)"
 
-      - name: Sign app without restricted entitlements
+      - name: Sign app and widget for sideloading
         run: |
           APP=build/Build/Products/Release-iphoneos/FibreMonitor.app
-          codesign --force --sign - --timestamp=none "$APP"
-          ENTITLEMENTS=$(mktemp)
-          codesign -d --entitlements :- "$APP" > "$ENTITLEMENTS" 2>/dev/null || true
-          if grep -Eqi 'com\.apple\.security\.application-groups|keychain-access-groups' "$ENTITLEMENTS"; then
-            echo "::error::Restricted App Group or custom Keychain group found in LinkWave.app"
-            cat "$ENTITLEMENTS"
-            exit 1
-          fi
-          rm -f "$ENTITLEMENTS"
-          echo "Verified LinkWave.app has no App Group or custom Keychain group entitlement."
+          EXT="$APP/PlugIns/LinkWaveWidget.appex"
+          test -d "$EXT" || { echo "::error::LinkWaveWidget.appex missing from app"; exit 1; }
+          codesign --force --sign - --timestamp=none --generate-entitlement-der --entitlements LinkWaveWidget/LinkWaveWidget.entitlements "$EXT"
+          codesign --force --sign - --timestamp=none --generate-entitlement-der --entitlements FibreMonitor/Resources/FibreMonitor.entitlements "$APP"
+          for BUNDLE in "$APP" "$EXT"; do
+            ENTITLEMENTS=$(mktemp)
+            codesign -d --entitlements :- "$BUNDLE" > "$ENTITLEMENTS" 2>/dev/null || true
+            grep -q "group.dev.mattdev0.fibremonitor" "$ENTITLEMENTS" || { echo "::error::App Group missing from $BUNDLE"; cat "$ENTITLEMENTS"; exit 1; }
+            grep -Eqi "keychain-access-groups" "$ENTITLEMENTS" && { echo "::error::Custom Keychain group found in $BUNDLE"; cat "$ENTITLEMENTS"; exit 1; }
+            rm -f "$ENTITLEMENTS"
+          done
+          echo "Verified App Group on app and extension, with no custom Keychain group."
 
       - name: Package IPA
         run: |

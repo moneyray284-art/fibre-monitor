@@ -12,6 +12,7 @@ public protocol RouterProvider: Sendable {
     func login() async throws
     func logout() async
     func suspendForNetworkLoss() async
+    func clearInvalidCredentialsForRetry() async
     func pollTraffic(now: Date) async throws -> TrafficState
     func fetchWan() async throws -> WanInfo
     func fetchOptical() async throws -> OpticalInfo
@@ -47,6 +48,7 @@ public extension HuaweiOntClient {
 
 public extension RouterProvider {
     func suspendForNetworkLoss() async {}
+    func clearInvalidCredentialsForRetry() async {}
     func fetchDevices(bandBySSID: [Int: String]) async throws -> [OntDevice] { try await fetchDevices() }
     func fetchManagedWifiState() async throws -> WifiState { try await fetchWifi() }
     func setWifiNetworkEnabled(ssidIndex: Int, enabled: Bool) async throws -> WifiUpdateResult {
@@ -113,11 +115,16 @@ public enum RouterProviderFactory {
     public static func make(
         profile: RouterProfile?,
         credentials: HuaweiOntClient.Credentials,
-        transport: OntTransport = URLSessionOntTransport()
+        transport: OntTransport = URLSessionOntTransport(),
+        credentialsPreviouslyValidated: Bool = false
     ) -> any RouterProvider {
         switch profile?.resolvedRouterType ?? .huaweiONT {
         case .huaweiONT:
-            HuaweiONTProvider(credentials: credentials, transport: transport)
+            HuaweiONTProvider(
+                credentials: credentials,
+                transport: transport,
+                credentialsPreviouslyValidated: credentialsPreviouslyValidated
+            )
         case .generic:
             GenericRouterProvider()
         }

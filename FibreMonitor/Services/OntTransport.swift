@@ -80,7 +80,14 @@ public final class URLSessionOntTransport: OntTransport, @unchecked Sendable {
         self.session = URLSession(configuration: config)
     }
 
+    deinit {
+        session.invalidateAndCancel()
+    }
+
     public func resetSession(host: String) async {
+        // Flush pooled TCP connections, caches, and cookies so Wi-Fi SSID/band
+        // switches start with a completely fresh session like a cold launch.
+        await session.reset()
         for cookie in cookies.cookies ?? [] { cookies.deleteCookie(cookie) }
         // The login page sets this before posting credentials; the router
         // replaces it with `Cookie=sid=...` on a successful login.
