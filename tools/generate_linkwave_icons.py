@@ -289,12 +289,31 @@ def draw_fibre_prism(draw: ImageDraw.ImageDraw, primary, soft, white) -> None:
     draw_circle(draw, 512, 512, 34, fill=white)
 
 
-def draw_infinity_link(draw: ImageDraw.ImageDraw, primary, soft, white) -> None:
-    """5. Infinity Link — two interlocking luminous fibre loops."""
-    draw_pill_outline(draw, 166, 366, 414, 292, primary, 66)
-    draw_pill_outline(draw, 444, 366, 414, 292, white, 66)
-    # Overpass arc so the two loops visually interlock
-    draw_arc(draw, 434, 512, 146, -65, 22, soft, 66)
+def draw_infinity_link(draw: ImageDraw.ImageDraw, primary, soft, _white) -> None:
+    """5. Infinity Link — two cleanly interlocking luminous fibre loops."""
+    cy = 512.0
+    radius = 114.0
+    stroke = 64.0
+    gap = stroke + 28.0
+    clear = (0, 0, 0, 0)
+
+    def draw_link(left_cx: float, right_cx: float, color: tuple[int, int, int, int]) -> None:
+        x = left_cx - radius - stroke / 2
+        y = cy - radius - stroke / 2
+        w = (right_cx - left_cx) + 2 * radius + stroke
+        h = 2 * radius + stroke
+        draw_pill_outline(draw, x, y, w, h, color, stroke)
+
+    # 1. Full left loop
+    draw_link(304.0, 452.0, primary)
+    # 2. Knockout gap at bottom crossing (right loop passes over left)
+    draw_arc(draw, 572.0, cy, radius, 108.0, 136.0, clear, gap)
+    # 3. Full right loop
+    draw_link(572.0, 720.0, soft)
+    # 4. Knockout gap at top crossing (left loop passes over right)
+    draw_arc(draw, 452.0, cy, radius, -72.0, -44.0, clear, gap)
+    # 5. Redraw left loop top-right overpass
+    draw_arc(draw, 452.0, cy, radius, -90.0, -14.0, primary, stroke)
 
 
 def make_artwork(kind: str, draw: ImageDraw.ImageDraw, primary, soft, white) -> None:

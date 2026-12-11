@@ -103,14 +103,22 @@ private struct ClassicWiFiPreviewMark: View {
     var body: some View {
         GeometryReader { geometry in
             let center = CGPoint(x: geometry.size.width / 2, y: geometry.size.height * 0.78)
+            let startAngle = Angle.degrees(224)
+            let endAngle = Angle.degrees(316)
+            let startRadians = CGFloat(startAngle.radians)
             ZStack {
                 Path { path in
                     for fraction in [0.56, 0.38, 0.21] {
+                        let radius = geometry.size.width * fraction
+                        path.move(to: CGPoint(
+                            x: center.x + cos(startRadians) * radius,
+                            y: center.y + sin(startRadians) * radius
+                        ))
                         path.addArc(
                             center: center,
-                            radius: geometry.size.width * fraction,
-                            startAngle: .degrees(224),
-                            endAngle: .degrees(316),
+                            radius: radius,
+                            startAngle: startAngle,
+                            endAngle: endAngle,
                             clockwise: false
                         )
                     }
@@ -278,19 +286,73 @@ private struct InfinityLinkPreviewMark: View {
         GeometryReader { geo in
             let w = geo.size.width
             let h = geo.size.height
-            let pillW = w * 0.56
-            let pillH = h * 0.44
+            let scale = min(w, h) / 708.0
+            let cy = h / 2
+            let radius = 114.0 * scale
+            let lineW = 64.0 * scale
+            let gapW = 92.0 * scale
+            let pillW = (148.0 + 2.0 * 114.0) * scale
+            let pillH = 2.0 * radius
+            let offsetX = 134.0 * scale
+            let leftArcCenter = CGPoint(x: w / 2 - 60.0 * scale, y: cy)
+            let rightArcCenter = CGPoint(x: w / 2 + 60.0 * scale, y: cy)
+
             ZStack {
+                // Left link
                 Capsule()
-                    .stroke(accent, lineWidth: 4.2)
+                    .stroke(accent, lineWidth: lineW)
                     .frame(width: pillW, height: pillH)
-                    .offset(x: -w * 0.19)
+                    .position(x: w / 2 - offsetX, y: cy)
+
+                // Knockout gap at bottom crossing (right link passes over left)
+                Path { path in
+                    path.addArc(
+                        center: rightArcCenter,
+                        radius: radius,
+                        startAngle: .degrees(104),
+                        endAngle: .degrees(146),
+                        clockwise: false
+                    )
+                }
+                .stroke(.black, style: StrokeStyle(lineWidth: gapW, lineCap: .butt))
+                .blendMode(.destinationOut)
+
+                // Right link (luminous soft tint of accent)
                 Capsule()
-                    .stroke(.white.opacity(0.95), lineWidth: 4.2)
+                    .stroke(accent, lineWidth: lineW)
                     .frame(width: pillW, height: pillH)
-                    .offset(x: w * 0.19)
+                    .position(x: w / 2 + offsetX, y: cy)
+                Capsule()
+                    .stroke(Color.white.opacity(0.42), lineWidth: lineW)
+                    .frame(width: pillW, height: pillH)
+                    .position(x: w / 2 + offsetX, y: cy)
+
+                // Knockout gap at top crossing (left link passes over right)
+                Path { path in
+                    path.addArc(
+                        center: leftArcCenter,
+                        radius: radius,
+                        startAngle: .degrees(-78),
+                        endAngle: .degrees(-34),
+                        clockwise: false
+                    )
+                }
+                .stroke(.black, style: StrokeStyle(lineWidth: gapW, lineCap: .butt))
+                .blendMode(.destinationOut)
+
+                // Left link top-right overpass
+                Path { path in
+                    path.addArc(
+                        center: leftArcCenter,
+                        radius: radius,
+                        startAngle: .degrees(-90),
+                        endAngle: .degrees(-14),
+                        clockwise: false
+                    )
+                }
+                .stroke(accent, style: StrokeStyle(lineWidth: lineW, lineCap: .round))
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .compositingGroup()
         }
     }
 }

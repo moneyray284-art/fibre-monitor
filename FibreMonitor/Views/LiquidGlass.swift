@@ -534,14 +534,21 @@ private struct LinkWaveTabBarSurfaceModifier: ViewModifier {
     @Environment(\.linkWaveSurfaceStyle) private var surfaceStyle
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.linkWaveThemePalette) private var palette
+    @Environment(\.scenePhase) private var scenePhase
 
     func body(content: Content) -> some View {
         content
+            .tint(palette.textAccent)
             .toolbarBackground(AnyShapeStyle(tabBarBackground), for: .tabBar)
             .toolbarBackground(surfaceStyle == .liquidGlass ? .automatic : .visible, for: .tabBar)
-            .onAppear(perform: applyTabBarAppearance)
-            .onChange(of: palette) { _ in applyTabBarAppearance() }
-            .onChange(of: colorScheme) { _ in applyTabBarAppearance() }
+            .onAppear(perform: scheduleTabBarAppearanceUpdate)
+            .onChange(of: palette) { _ in scheduleTabBarAppearanceUpdate() }
+            .onChange(of: colorScheme) { _ in scheduleTabBarAppearanceUpdate() }
+            .onChange(of: scenePhase) { phase in
+                if phase == .active {
+                    scheduleTabBarAppearanceUpdate()
+                }
+            }
     }
 
     private var tabBarBackground: AnyShapeStyle {
@@ -549,6 +556,13 @@ private struct LinkWaveTabBarSurfaceModifier: ViewModifier {
         case .liquidGlass: AnyShapeStyle(.bar)
         case .frosted: AnyShapeStyle(.thinMaterial)
         case .cleanSolid: AnyShapeStyle(linkWaveSolidSurfaceColor(palette, colorScheme: colorScheme))
+        }
+    }
+
+    private func scheduleTabBarAppearanceUpdate() {
+        applyTabBarAppearance()
+        DispatchQueue.main.async {
+            applyTabBarAppearance()
         }
     }
 
@@ -568,6 +582,7 @@ private struct LinkWaveTabBarSurfaceModifier: ViewModifier {
         for scene in UIApplication.shared.connectedScenes {
             guard let windowScene = scene as? UIWindowScene else { continue }
             for window in windowScene.windows {
+                window.tintColor = tint
                 Self.updateTabBars(in: window, tint: tint, unselectedTint: unselectedTint)
             }
         }
@@ -578,6 +593,9 @@ private struct LinkWaveTabBarSurfaceModifier: ViewModifier {
             tabBar.tintColor = tint
             tabBar.unselectedItemTintColor = unselectedTint
             tabBar.selectionIndicatorImage = nil
+            tabBar.tintColorDidChange()
+            tabBar.setNeedsLayout()
+            tabBar.layoutIfNeeded()
         }
         for subview in view.subviews {
             updateTabBars(in: subview, tint: tint, unselectedTint: unselectedTint)

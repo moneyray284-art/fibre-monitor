@@ -94,12 +94,12 @@ public struct SpeedTabView: View {
         switch coordinator.phase {
         case .idle:
             if !viewModel.isConnectedToWiFi { return "No Wi-Fi" }
-            if !viewModel.hasInternetPath { return "No Internet" }
+            if !viewModel.hasInternetPath { return "Offline" }
             return coordinator.hasCompletedRun ? "Complete" : "Wi-Fi Ready"
         case .detecting:
-            return "Finding Server"
+            return "Detecting"
         case .ping:
-            return "Testing Ping"
+            return "Ping"
         case .download:
             return "Download"
         case .upload:
@@ -213,6 +213,8 @@ public struct SpeedTabView: View {
                         Text(statusChipText)
                             .font(.caption.weight(.semibold))
                             .linkWaveText(.primary)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
                     .padding(.horizontal, 10)
                     .padding(.vertical, 5)
@@ -220,6 +222,7 @@ public struct SpeedTabView: View {
                         palette.textPrimary.color.opacity(colorScheme == .dark ? 0.08 : 0.06),
                         in: Capsule()
                     )
+                    .fixedSize()
                 ))
             }
         }
