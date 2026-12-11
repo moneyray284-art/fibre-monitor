@@ -34,6 +34,12 @@ public struct MainTabView: View {
                     }
                     .tag(AppTab.home)
 
+                SpeedTabView(viewModel: viewModel, coordinator: speedTestCoordinator)
+                    .tabItem {
+                        Label("Speed", systemImage: "bolt.circle")
+                    }
+                    .tag(AppTab.speed)
+
                 UsageTabView(viewModel: viewModel)
                     .tabItem {
                         Label("Usage", systemImage: "arrow.up.arrow.down.circle")

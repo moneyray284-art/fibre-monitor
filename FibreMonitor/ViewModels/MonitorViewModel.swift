@@ -12,7 +12,7 @@ public enum RouterConnectionState: Equatable, Sendable {
 }
 
 public enum AppTab: Hashable, Sendable {
-    case home, usage, clients, wifi
+    case home, speed, usage, clients, wifi
 }
 
 public enum ClientsFilter: String, CaseIterable, Hashable, Sendable {
@@ -443,7 +443,10 @@ public final class MonitorViewModel: ObservableObject {
             pingMs: result.pingMs,
             jitterMs: result.jitterMs,
             downMbps: result.downloadMbps,
-            upMbps: result.uploadMbps
+            upMbps: result.uploadMbps,
+            downloadLoadedPingMs: result.downloadLoadedPingMs,
+            uploadLoadedPingMs: result.uploadLoadedPingMs,
+            server: result.server
         )
         activeSpeedTestRecord = record
         speedHistory = Array(([record] + speedHistory).prefix(10))

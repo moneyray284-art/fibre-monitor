@@ -6,8 +6,11 @@ public final class SpeedTestCoordinator: ObservableObject {
     private struct MetricsSnapshot {
         var pingMs: Double?
         var jitterMs: Double?
+        var downloadLoadedPingMs: Double?
+        var uploadLoadedPingMs: Double?
         var testDownMbps: Double?
         var testUpMbps: Double?
+        var server: SpeedTestServerInfo?
         var activeRecord: SpeedTestRecord?
     }
 
@@ -15,6 +18,9 @@ public final class SpeedTestCoordinator: ObservableObject {
     @Published private(set) var progress = SpeedTestProgress(phase: .idle)
     @Published private(set) var measuredPingMs: Double?
     @Published private(set) var measuredJitterMs: Double?
+    @Published private(set) var measuredDownloadLoadedPingMs: Double?
+    @Published private(set) var measuredUploadLoadedPingMs: Double?
+    @Published private(set) var activeServer: SpeedTestServerInfo?
     @Published private(set) var hasDownloadReading = false
     @Published private(set) var hasUploadReading = false
     @Published private(set) var hasCompletedRun = false
@@ -47,7 +53,7 @@ public final class SpeedTestCoordinator: ObservableObject {
             progress.liveDownKbps / 1_000
         case .upload:
             progress.testDownMbps
-        case .idle, .ping:
+        case .idle, .detecting, .ping:
             nil
         }
     }
@@ -64,16 +70,19 @@ public final class SpeedTestCoordinator: ObservableObject {
         metricsSnapshot = MetricsSnapshot(
             pingMs: measuredPingMs ?? viewModel.activeSpeedTestRecord?.pingMs,
             jitterMs: measuredJitterMs ?? viewModel.activeSpeedTestRecord?.jitterMs,
+            downloadLoadedPingMs: measuredDownloadLoadedPingMs ?? viewModel.activeSpeedTestRecord?.downloadLoadedPingMs,
+            uploadLoadedPingMs: measuredUploadLoadedPingMs ?? viewModel.activeSpeedTestRecord?.uploadLoadedPingMs,
             testDownMbps: completedRecord?.downMbps ?? viewModel.activeSpeedTestRecord?.downMbps,
             testUpMbps: completedRecord?.upMbps ?? viewModel.activeSpeedTestRecord?.upMbps,
+            server: activeServer ?? completedRecord?.server ?? viewModel.activeSpeedTestRecord?.server,
             activeRecord: viewModel.activeSpeedTestRecord
         )
         inspectedHistoryID = nil
         viewModel.clearActiveSpeedTestRecord()
         resetCurrentRun()
         isRunning = true
-        phase = .ping
-        progress = SpeedTestProgress(phase: .ping, detail: "Preparing test")
+        phase = .detecting
+        progress = SpeedTestProgress(phase: .detecting, detail: "Probing Cloudflare, Fast.com & Apple CDN")
         viewModel.setSpeedTestRunning(true)
 
         let runID = UUID()
@@ -115,6 +124,8 @@ public final class SpeedTestCoordinator: ObservableObject {
         phase = update.phase
         var next = update
         switch update.phase {
+        case .detecting:
+            if let server = update.server { activeServer = server }
         case .download:
             let rawSample = update.liveDownKbps / 1_000
             guard rawSample.isFinite else { return }
@@ -126,6 +137,9 @@ public final class SpeedTestCoordinator: ObservableObject {
             next.liveDownKbps = smoothedDownloadMbps * 1_000
             next.testDownMbps = smoothedDownloadMbps
             hasDownloadReading = hasDownloadReading || sample > 0
+            if let loaded = update.downloadLoadedPingMs {
+                measuredDownloadLoadedPingMs = loaded
+            }
         case .upload:
             let rawSample = update.liveUpKbps / 1_000
             guard rawSample.isFinite else { return }
@@ -139,6 +153,9 @@ public final class SpeedTestCoordinator: ObservableObject {
             next.testDownMbps = smoothedDownloadMbps
             next.testUpMbps = smoothedUploadMbps
             hasUploadReading = hasUploadReading || sample > 0
+            if let loaded = update.uploadLoadedPingMs {
+                measuredUploadLoadedPingMs = loaded
+            }
         case .ping:
             break
         case .idle:
@@ -146,6 +163,10 @@ public final class SpeedTestCoordinator: ObservableObject {
         }
         if let pingMs = update.pingMs { measuredPingMs = pingMs }
         if let jitterMs = update.jitterMs { measuredJitterMs = jitterMs }
+        if let server = update.server { activeServer = server }
+        next.downloadLoadedPingMs = measuredDownloadLoadedPingMs
+        next.uploadLoadedPingMs = measuredUploadLoadedPingMs
+        next.server = activeServer
         progress = next
     }
 
@@ -153,6 +174,9 @@ public final class SpeedTestCoordinator: ObservableObject {
         guard activeRunID == runID else { return }
         measuredPingMs = result.pingMs
         measuredJitterMs = result.jitterMs
+        measuredDownloadLoadedPingMs = result.downloadLoadedPingMs
+        measuredUploadLoadedPingMs = result.uploadLoadedPingMs
+        activeServer = result.server ?? activeServer
         smoothedDownloadMbps = result.downloadMbps
         smoothedUploadMbps = result.uploadMbps
         speedScaleMax = max(120, max(speedScaleMax, max(result.downloadMbps, result.uploadMbps)))
@@ -167,8 +191,11 @@ public final class SpeedTestCoordinator: ObservableObject {
             detail: "Benchmark complete",
             pingMs: result.pingMs,
             jitterMs: result.jitterMs,
+            downloadLoadedPingMs: result.downloadLoadedPingMs,
+            uploadLoadedPingMs: result.uploadLoadedPingMs,
             testDownMbps: result.downloadMbps,
-            testUpMbps: result.uploadMbps
+            testUpMbps: result.uploadMbps,
+            server: activeServer
         )
         phase = .idle
         isRunning = false
@@ -190,6 +217,9 @@ public final class SpeedTestCoordinator: ObservableObject {
         hasCompletedRun = false
         measuredPingMs = nil
         measuredJitterMs = nil
+        measuredDownloadLoadedPingMs = nil
+        measuredUploadLoadedPingMs = nil
+        activeServer = nil
         hasDownloadReading = false
         hasUploadReading = false
         smoothedDownloadMbps = 0
@@ -209,6 +239,9 @@ public final class SpeedTestCoordinator: ObservableObject {
         let snapshot = metricsSnapshot
         measuredPingMs = snapshot?.pingMs
         measuredJitterMs = snapshot?.jitterMs
+        measuredDownloadLoadedPingMs = snapshot?.downloadLoadedPingMs
+        measuredUploadLoadedPingMs = snapshot?.uploadLoadedPingMs
+        activeServer = snapshot?.server
         completedRecord = snapshot?.activeRecord
         hasCompletedRun = snapshot?.activeRecord != nil
         progress = SpeedTestProgress(
@@ -216,8 +249,11 @@ public final class SpeedTestCoordinator: ObservableObject {
             detail: "Ready",
             pingMs: snapshot?.pingMs,
             jitterMs: snapshot?.jitterMs,
+            downloadLoadedPingMs: snapshot?.downloadLoadedPingMs,
+            uploadLoadedPingMs: snapshot?.uploadLoadedPingMs,
             testDownMbps: snapshot?.testDownMbps,
-            testUpMbps: snapshot?.testUpMbps
+            testUpMbps: snapshot?.testUpMbps,
+            server: snapshot?.server
         )
         phase = .idle
         isRunning = false
@@ -236,6 +272,9 @@ public final class SpeedTestCoordinator: ObservableObject {
         hasCompletedRun = false
         measuredPingMs = nil
         measuredJitterMs = nil
+        measuredDownloadLoadedPingMs = nil
+        measuredUploadLoadedPingMs = nil
+        activeServer = nil
         hasDownloadReading = false
         hasUploadReading = false
         smoothedDownloadMbps = 0

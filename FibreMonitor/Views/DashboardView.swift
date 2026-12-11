@@ -6,7 +6,6 @@ public struct DashboardView: View {
     @ObservedObject var settings: SettingsStore
     @State private var showSettings = false
     @State private var showConnectionDiagnosis = false
-    @State private var startSpeedTestRequested = false
     @Environment(\.colorScheme) private var colorScheme
 
     public init(viewModel: MonitorViewModel, speedTestCoordinator: SpeedTestCoordinator) {
@@ -60,10 +59,16 @@ public struct DashboardView: View {
                             openUsage: { viewModel.selectedTab = .usage },
                             openClients: { viewModel.selectedTab = .clients }
                         )
-                        SpeedTestCard(
+                        HomeSpeedTestSummaryCard(
                             viewModel: viewModel,
                             coordinator: speedTestCoordinator,
-                            startRequested: $startSpeedTestRequested
+                            openSpeedTab: { viewModel.selectedTab = .speed },
+                            quickRunTest: {
+                                viewModel.selectedTab = .speed
+                                if !speedTestCoordinator.isRunning {
+                                    speedTestCoordinator.startSpeedTest()
+                                }
+                            }
                         )
                         ConnectionCheckCard(
                             diagnosis: connectionDiagnosis,
@@ -157,8 +162,10 @@ public struct DashboardView: View {
             case .reviewWiFiBands:
                 viewModel.selectedTab = .wifi
             case .runSpeedTest:
-                viewModel.selectedTab = .home
-                startSpeedTestRequested = true
+                viewModel.selectedTab = .speed
+                if !speedTestCoordinator.isRunning {
+                    speedTestCoordinator.startSpeedTest()
+                }
             }
         }
     }
@@ -814,730 +821,127 @@ private struct CompactSpeedCard: View {
     }
 }
 
-private struct SpeedTestCard: View {
+private struct HomeSpeedTestSummaryCard: View {
     @ObservedObject var viewModel: MonitorViewModel
     @ObservedObject var coordinator: SpeedTestCoordinator
-    @Binding var startRequested: Bool
-    @State private var isHistoryExpanded = false
-    @State private var isResultsDrawerExpanded = false
-    @State private var selectedActivity: SpeedTestActivity?
+    let openSpeedTab: () -> Void
+    let quickRunTest: () -> Void
     @Environment(\.linkWaveThemePalette) private var palette
     @Environment(\.colorScheme) private var colorScheme
 
-    private var instrumentAccentOpacity: Double {
-        colorScheme == .dark ? 0.12 : 0.08
+    private var latestRecord: SpeedTestRecord? {
+        coordinator.completedRecord ?? viewModel.activeSpeedTestRecord ?? viewModel.speedHistory.first
     }
 
-    private var inspectedRecord: SpeedTestRecord? {
-        viewModel.speedHistory.first { $0.id == coordinator.inspectedHistoryID }
-    }
-
-    private var displayedRecord: SpeedTestRecord? {
-        inspectedRecord ?? coordinator.completedRecord ?? viewModel.activeSpeedTestRecord
-    }
-
-    private var isInspectingSavedRun: Bool { inspectedRecord != nil }
-
-    private var shouldShowResultsDrawer: Bool {
-        coordinator.isRunning || coordinator.phase != .idle
-            || (isResultsDrawerExpanded && (coordinator.hasCompletedRun || inspectedRecord != nil))
+    private var subtitleText: String {
+        if coordinator.isRunning {
+            return coordinator.phase.rawValue
+        }
+        guard let record = latestRecord else {
+            return viewModel.canRunSpeedTest ? "Tap GO to benchmark your fibre" : "Connect to Wi-Fi to run"
+        }
+        let relative = record.timestamp.formatted(.relative(presentation: .named))
+        if let server = record.server {
+            return "\(server.displayName) · \(relative)"
+        }
+        return relative
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 13) {
-            instrumentBay
-            if shouldShowResultsDrawer {
-                LinkWaveHairlineDivider()
-                VStack(alignment: .leading, spacing: 13) {
-                    telemetryProgressBody
-                    if !coordinator.isRunning,
-                       let record = inspectedRecord ?? coordinator.completedRecord {
-                        activityStrengthSection(for: record)
-                    }
-                }
-                .transition(.move(edge: .top).combined(with: .opacity))
-            }
-
-            if let errorMessage = coordinator.errorMessage {
-                HStack(alignment: .top, spacing: 9) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.orange)
-                        .padding(.top, 1)
-                    Text(errorMessage)
-                        .font(.caption)
-                        .foregroundStyle(.orange)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 0)
-                    Button("Retry", action: startTest)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(palette.textAccent)
-                        .buttonStyle(.plain)
-                        .disabled(!viewModel.settings.isConfigured || !viewModel.canRunSpeedTest)
-                }
-            }
-
-            if !coordinator.isRunning, !viewModel.speedHistory.isEmpty {
-                LinkWaveHairlineDivider()
-                previousTestsSection
-            }
-        }
-        .animation(.easeOut(duration: 0.28), value: shouldShowResultsDrawer)
-        .linkWaveGlassCard()
-        .monospacedDigit()
-        .accessibilityElement(children: .contain)
-        .onChange(of: startRequested) { requested in
-            guard requested else { return }
-            startRequested = false
-            startTest()
-        }
-    }
-
-    private var startButtonTitle: String {
-        if !viewModel.isConnectedToWiFi { return "Connect to Wi-Fi to run Speed Test" }
-        if !viewModel.hasInternetPath { return "No Internet for Speed Test" }
-        return displayedRecord == nil ? "Start Speed Test" : "Run Speed Test Again"
-    }
-
-    private var startButtonSymbol: String {
-        viewModel.canRunSpeedTest ? (displayedRecord == nil ? "play.fill" : "arrow.clockwise") : "wifi.slash"
-    }
-
-    private var instrumentBay: some View {
-        VStack(alignment: .leading, spacing: 15) {
-            HStack(spacing: 9) {
-                Image(systemName: "speedometer")
+        VStack(alignment: .leading, spacing: 11) {
+            HStack(spacing: 10) {
+                Image(systemName: "bolt.circle.fill")
                     .font(.headline.weight(.semibold))
                     .foregroundStyle(palette.textAccent)
-                    .frame(width: 36, height: 36)
-                    .background(palette.textAccent.opacity(0.11), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                    .frame(width: 34, height: 34)
+                    .background(
+                        palette.textAccent.opacity(colorScheme == .dark ? 0.16 : 0.12),
+                        in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    )
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Speed Test")
-                        .font(.headline.weight(.semibold))
-                        .linkWaveText(.primary)
-                    Text(consoleStatus)
-                        .font(.caption2.monospacedDigit())
+                    HStack(spacing: 6) {
+                        Text("Speed Test")
+                            .font(.subheadline.weight(.semibold))
+                            .linkWaveText(.primary)
+                        if !coordinator.isRunning, let record = latestRecord {
+                            Text(record.grade.rawValue)
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(record.grade.tintColor)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1.5)
+                                .background(record.grade.tintColor.opacity(0.16), in: Capsule())
+                        }
+                    }
+                    Text(subtitleText)
+                        .font(.caption2)
                         .linkWaveText(.secondary)
                         .lineLimit(1)
-                        .minimumScaleFactor(0.8)
                 }
+
                 Spacer(minLength: 4)
-                if coordinator.isRunning {
-                    Button("Stop", action: stopTest)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(palette.textAccent)
-                        .padding(.horizontal, 11)
+
+                Button {
+                    Haptics.impact()
+                    quickRunTest()
+                } label: {
+                    Text(coordinator.isRunning ? "Live" : "GO")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(colorScheme == .dark ? Color.black : Color.white)
+                        .padding(.horizontal, 14)
                         .padding(.vertical, 7)
-                        .buttonStyle(.plain)
-                        .linkWaveInteractiveGlassCapsule()
-                } else if coordinator.errorMessage == nil {
-                    Button(action: startTest) {
-                        Label(displayedRecord == nil ? "Start Test" : "Run Again", systemImage: startButtonSymbol)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(viewModel.canRunSpeedTest ? palette.textAccent : palette.textSecondary.color)
-                            .padding(.horizontal, 11)
-                            .padding(.vertical, 7)
-                    }
-                    .buttonStyle(.plain)
-                    .linkWaveInteractiveGlassCapsule()
-                    .disabled(!viewModel.settings.isConfigured || !viewModel.canRunSpeedTest)
-                    .accessibilityLabel(startButtonTitle)
+                        .background(
+                            viewModel.canRunSpeedTest || coordinator.isRunning
+                                ? palette.textAccent
+                                : palette.textSecondary.color.opacity(0.4),
+                            in: Capsule()
+                        )
                 }
+                .buttonStyle(.plain)
+                .disabled(!viewModel.settings.isConfigured || (!viewModel.canRunSpeedTest && !coordinator.isRunning))
             }
 
-            HStack(spacing: 9) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(primarySpeedTitle)
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(coordinator.isRunning && coordinator.phase == .upload ? Color.green : palette.textSecondary.color)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                        .frame(height: 14, alignment: .leading)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Text(primarySpeedValue)
-                        .font(.system(.title2, design: .rounded).weight(.bold))
-                        .foregroundStyle(coordinator.isRunning && coordinator.phase == .upload ? Color.green : palette.textPrimary.color)
-                        .monospacedDigit()
-                        .tracking(-0.4)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.75)
-                        .transaction { $0.animation = nil }
+            if let record = latestRecord {
+                HStack(spacing: 8) {
+                    summaryMetricCell(title: "Down", value: String(format: "%.1f", record.downMbps), unit: "Mbps")
+                    summaryMetricCell(title: "Up", value: String(format: "%.1f", record.upMbps), unit: "Mbps")
+                    summaryMetricCell(title: "Ping", value: "\(Int(record.pingMs.rounded()))", unit: "ms")
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-                latencyTile(
-                    title: "Ping",
-                    value: displayedRecord.map { String(format: "%.0f ms", $0.pingMs) }
-                        ?? coordinator.measuredPingMs.map { String(format: "%.0f ms", $0) } ?? "-- ms",
-                    isHighlighted: coordinator.isRunning && coordinator.phase == .ping
-                )
-                latencyTile(
-                    title: "Jitter",
-                    value: displayedRecord.map { String(format: "%.0f ms", $0.jitterMs) }
-                        ?? coordinator.measuredJitterMs.map { String(format: "%.0f ms", $0) } ?? "-- ms",
-                    isHighlighted: coordinator.isRunning && coordinator.phase == .ping
-                )
             }
         }
         .padding(14)
-        .background {
-            ZStack {
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(LinearGradient(
-                        colors: [
-                            palette.textAccent.opacity(instrumentAccentOpacity),
-                            palette.textAccent.opacity(instrumentAccentOpacity * 0.25),
-                            .clear
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ))
-                SpeedTestMicroGrid(accent: palette.textAccent)
-                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                RadialGradient(
-                    colors: [palette.textAccent.opacity(instrumentAccentOpacity), .clear],
-                    center: .topTrailing,
-                    startRadius: 0,
-                    endRadius: 150
-                )
-                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-            }
+        .linkWaveGlassCard()
+        .monospacedDigit()
+        .contentShape(Rectangle())
+        .onTapGesture {
+            Haptics.impact()
+            openSpeedTab()
         }
-        .overlay {
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(palette.textAccent.opacity(0.11), lineWidth: 0.7)
-        }
+        .accessibilityElement(children: .contain)
     }
 
-    private var telemetryProgressBody: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            speedProgressRow(
-                title: "Download",
-                phase: .download,
-                tint: palette.textAccent,
-                recordSpeed: displayedRecord?.downMbps
-            )
-            speedProgressRow(
-                title: "Upload",
-                phase: .upload,
-                tint: .green,
-                recordSpeed: displayedRecord?.upMbps
-            )
-        }
-    }
-
-    private var consoleStatus: String {
-        if coordinator.isRunning {
-            switch coordinator.phase {
-            case .ping, .download, .upload:
-                return coordinator.progress.detail.isEmpty ? coordinator.phase.rawValue : coordinator.progress.detail
-            case .idle: return "Ready to benchmark"
-            }
-        } else if let inspectedRecord {
-            return "Saved · \(Self.formattedTime(inspectedRecord.timestamp))"
-        } else if coordinator.hasCompletedRun || displayedRecord != nil {
-            return "Benchmark complete"
-        } else {
-            return "Ready to benchmark"
-        }
-    }
-
-    private var primarySpeedTitle: String {
-        guard coordinator.isRunning else { return "Download Speed" }
-        switch coordinator.phase {
-        case .ping: return "Throughput"
-        case .download: return "Live Download"
-        case .upload: return "Live Upload"
-        case .idle: return "Download Speed"
-        }
-    }
-
-    private var primarySpeedValue: String {
-        if coordinator.isRunning {
-            switch coordinator.phase {
-            case .ping: return "-- Mbps"
-            case .download:
-                return coordinator.hasDownloadReading ? Self.speed(coordinator.progress.liveDownKbps / 1_000) : "-- Mbps"
-            case .upload:
-                return coordinator.hasUploadReading ? Self.speed(coordinator.progress.liveUpKbps / 1_000) : "-- Mbps"
-            case .idle: return "-- Mbps"
-            }
-        }
-        return displayedRecord.map { Self.speed($0.downMbps) } ?? "-- Mbps"
-    }
-
-    private func latencyTile(title: String, value: String, isHighlighted: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
+    private func summaryMetricCell(title: String, value: String, unit: String) -> some View {
+        VStack(spacing: 2) {
             Text(title)
-                .font(.caption2.weight(.medium))
+                .font(.caption2)
                 .linkWaveText(.secondary)
-            Text(value)
-                .font(.system(.caption, design: .rounded).weight(.bold))
-                .monospacedDigit()
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
+            HStack(alignment: .firstTextBaseline, spacing: 2) {
+                Text(value)
+                    .font(.subheadline.weight(.bold))
+                    .linkWaveText(.primary)
+                Text(unit)
+                    .font(.caption2)
+                    .linkWaveText(.secondary)
+            }
         }
-        .frame(width: 68, alignment: .leading)
-        .padding(.horizontal, 8)
+        .frame(maxWidth: .infinity)
         .padding(.vertical, 7)
         .background(
-            isHighlighted ? palette.textAccent.opacity(0.10) : palette.backgroundTertiary.opacity(0.46),
-            in: RoundedRectangle(cornerRadius: 11, style: .continuous)
+            palette.textPrimary.color.opacity(colorScheme == .dark ? 0.06 : 0.04),
+            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
         )
-        .overlay {
-            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .stroke(isHighlighted ? palette.textAccent.opacity(0.34) : palette.textSecondary.color.opacity(0.13), lineWidth: 0.7)
-        }
-        .animation(.easeOut(duration: 0.22), value: isHighlighted)
-    }
-
-    private func speedProgressRow(
-        title: String,
-        phase: SpeedTestProgress.Phase,
-        tint: Color,
-        recordSpeed: Double?
-    ) -> some View {
-        let currentMbps: Double
-        let status: String
-        if !coordinator.isRunning {
-            currentMbps = recordSpeed ?? 0
-            status = recordSpeed.map { String(format: "%.1f Mbps", $0) } ?? "Ready"
-        } else {
-            switch coordinator.phase {
-            case .ping:
-                currentMbps = 0
-                status = phase == .download ? "Waiting for latency..." : "Queued"
-            case .download:
-                if phase == .download {
-                    currentMbps = coordinator.progress.liveDownKbps / 1_000
-                    status = coordinator.hasDownloadReading ? String(format: "%.1f Mbps", currentMbps) : "Measuring..."
-                } else {
-                    currentMbps = 0
-                    status = "Queued"
-                }
-            case .upload:
-                if phase == .download {
-                    currentMbps = coordinator.progress.testDownMbps ?? 0
-                    status = coordinator.hasDownloadReading ? String(format: "%.1f Mbps", currentMbps) : "Preparing..."
-                } else {
-                    currentMbps = coordinator.progress.liveUpKbps / 1_000
-                    status = coordinator.hasUploadReading
-                        ? String(format: "%.1f Mbps", currentMbps)
-                        : "Measuring..."
-                }
-            case .idle:
-                currentMbps = recordSpeed ?? 0
-                status = recordSpeed.map { String(format: "%.1f Mbps", $0) } ?? "Ready"
-            }
-        }
-        let fraction = min(1, max(0, currentMbps / coordinator.speedScale))
-        let phasePercent = min(100, max(0, Int(floor(coordinator.progress.fraction * 100))))
-
-        return VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 6) {
-                Text(title)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(tint)
-                if coordinator.isRunning, coordinator.phase == phase {
-                    Text("\(phasePercent)%")
-                        .font(.caption2.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(tint.opacity(0.9))
-                }
-                Spacer(minLength: 4)
-                Text(status)
-                    .font(.caption2.monospacedDigit().weight(.medium))
-                    .linkWaveText(.secondary)
-                    .lineLimit(1)
-            }
-            GeometryReader { geometry in
-                ZStack(alignment: .leading) {
-                    Capsule()
-                        .fill(palette.backgroundTertiary.opacity(0.78))
-                        .frame(height: 10)
-                    Capsule()
-                        .fill(tint.opacity(0.86))
-                        .frame(width: geometry.size.width * CGFloat(min(max(fraction, 0), 1)), height: 10)
-                        .animation(.easeOut(duration: 0.3), value: fraction)
-                    ForEach([0.25, 0.5, 0.75], id: \.self) { tick in
-                        Rectangle()
-                            .fill(palette.textSecondary.color.opacity(0.34))
-                            .frame(width: 1, height: 10)
-                            .position(x: geometry.size.width * CGFloat(tick), y: 5)
-                    }
-                }
-            }
-            .frame(height: 14)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("\(title) speed test progress")
-            .accessibilityValue(status)
-        }
-    }
-
-    private func stopTest() {
-        coordinator.cancelSpeedTest()
-    }
-
-    private var previousTestsSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Button {
-                withAnimation(.easeInOut(duration: 0.2)) {
-                    isHistoryExpanded.toggle()
-                }
-            } label: {
-                HStack(spacing: 7) {
-                    Image(systemName: "clock.arrow.circlepath")
-                        .foregroundStyle(palette.textSecondary.color)
-                    Text("Previous Tests")
-                        .foregroundStyle(palette.textPrimary.color)
-                    Text("(\(viewModel.speedHistory.count))")
-                        .foregroundStyle(palette.textSecondary.color)
-                        .monospacedDigit()
-                    Spacer(minLength: 4)
-                    if !isHistoryExpanded, let latest = viewModel.speedHistory.first {
-                        Text("\(Int(latest.downMbps.rounded())) / \(Int(latest.upMbps.rounded())) Mbps")
-                            .foregroundStyle(palette.textSecondary.color)
-                            .monospacedDigit()
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.75)
-                    }
-                    Image(systemName: "chevron.down")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(palette.textSecondary.color)
-                        .rotationEffect(.degrees(isHistoryExpanded ? 180 : 0))
-                }
-                .font(.caption.weight(.medium))
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityHint(isHistoryExpanded ? "Collapse previous speed tests" : "Show previous speed tests")
-
-            if isHistoryExpanded {
-                VStack(spacing: 0) {
-                    ForEach(Array(viewModel.speedHistory.enumerated()), id: \.element.id) { index, entry in
-                        Button {
-                            withAnimation(.easeOut(duration: 0.28)) {
-                                coordinator.inspectedHistoryID = entry.id
-                                selectedActivity = nil
-                                isResultsDrawerExpanded = true
-                            }
-                        } label: {
-                            historyRow(entry)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 9)
-                                .background(
-                                    coordinator.inspectedHistoryID == entry.id
-                                        ? Color.primary.opacity(0.06)
-                                        : Color.clear,
-                                    in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                )
-                        }
-                        .buttonStyle(.plain)
-                        if index < viewModel.speedHistory.count - 1 {
-                            LinkWaveHairlineDivider(leading: 8)
-                        }
-                    }
-                }
-
-                HStack {
-                    Text("Tap a run to inspect")
-                        .font(.caption2)
-                        .linkWaveText(.secondary)
-                    Spacer()
-                    Button("Clear") {
-                        viewModel.clearSpeedTestHistory()
-                        coordinator.inspectedHistoryID = nil
-                        isHistoryExpanded = false
-                        selectedActivity = nil
-                        isResultsDrawerExpanded = false
-                    }
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(palette.textAccent)
-                    .buttonStyle(.plain)
-                }
-                .padding(.top, 2)
-            }
-        }
-    }
-
-    private func historyRow(_ record: SpeedTestRecord) -> some View {
-        let tiers = SpeedTestActivity.allCases.map { ActivityStrengthTier.rating(for: $0, record: record) }
-        let summary: String
-        let summaryColor: Color
-        if tiers.allSatisfy({ $0 == .great }) {
-            summary = "Great"
-            summaryColor = .green
-        } else if tiers.contains(.poor) {
-            summary = "Slow"
-            summaryColor = .red
-        } else {
-            summary = "Steady"
-            summaryColor = .blue
-        }
-
-        return HStack(spacing: 8) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(Self.formattedTime(record.timestamp))
-                    .font(.caption.weight(.medium).monospacedDigit())
-                    .foregroundStyle(palette.textPrimary.color)
-                    .lineLimit(1)
-                Text(summary)
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(summaryColor)
-            }
-            Spacer(minLength: 6)
-            VStack(alignment: .trailing, spacing: 3) {
-                Text("\(Int(record.downMbps.rounded())) ↓ / \(Int(record.upMbps.rounded())) ↑")
-                    .font(.caption.monospacedDigit().weight(.medium))
-                    .foregroundStyle(palette.textPrimary.color)
-                    .lineLimit(1)
-                Text(String(format: "%.1f ms", record.pingMs))
-                    .font(.caption2.monospacedDigit())
-                    .linkWaveText(.secondary)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .contentShape(Rectangle())
-    }
-
-    private func activityStrengthSection(for record: SpeedTestRecord) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("Activity Strength")
-                    .font(.caption.weight(.medium))
-                    .linkWaveText(.secondary)
-                Spacer()
-                if isInspectingSavedRun {
-                    Button("Close") {
-                        coordinator.inspectedHistoryID = nil
-                        selectedActivity = nil
-                        isResultsDrawerExpanded = false
-                    }
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(palette.textAccent)
-                    .buttonStyle(.plain)
-                } else {
-                    Button("Hide") {
-                        isResultsDrawerExpanded = false
-                    }
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(palette.textAccent)
-                    .buttonStyle(.plain)
-                }
-            }
-
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
-                ForEach(SpeedTestActivity.allCases) { activity in
-                    let tier = ActivityStrengthTier.rating(for: activity, record: record)
-                    Button {
-                        selectedActivity = activity
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: activity.symbol)
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(tier.color)
-                                .frame(width: 14)
-                            Text(activity.title)
-                                .font(.caption2.weight(.medium))
-                                .foregroundStyle(palette.textPrimary.color)
-                                .lineLimit(1)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                            HStack(alignment: .bottom, spacing: 2) {
-                                ForEach(0..<4, id: \.self) { index in
-                                    Capsule()
-                                        .fill(index < tier.rawValue ? tier.color : palette.textTertiary.color.opacity(0.34))
-                                        .frame(width: 2.5, height: CGFloat(7 + index * 2))
-                                }
-                            }
-                            Text(tier.title)
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(tier.color)
-                                .fixedSize()
-                        }
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 7)
-                        .frame(maxWidth: .infinity, minHeight: 34)
-                        .background {
-                            if selectedActivity == activity {
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .fill(Color.primary.opacity(0.06))
-                            }
-                        }
-                        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-
-            Text(activityExplanation(for: selectedActivity, record: record))
-                .font(.caption2)
-                .monospacedDigit()
-                .linkWaveText(.secondary)
-                .lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-
-    private func activityExplanation(for activity: SpeedTestActivity?, record: SpeedTestRecord) -> String {
-        let ping = String(format: "%.0f", record.pingMs)
-        let jitter = String(format: "%.0f", record.jitterMs)
-        let down = String(format: "%.1f", record.downMbps)
-        let up = String(format: "%.1f", record.upMbps)
-
-        guard let activity else {
-            let tiers = SpeedTestActivity.allCases.map { ActivityStrengthTier.rating(for: $0, record: record) }
-            if tiers.allSatisfy({ $0 == .great }) { return "Ready for streaming, calls & low-lag gaming" }
-            if tiers.contains(.poor) { return "High latency or weak uplink may disrupt calls & gaming" }
-            return "Smooth for daily streaming, calls & play"
-        }
-
-        let tier = ActivityStrengthTier.rating(for: activity, record: record)
-        switch activity {
-        case .gaming:
-            if tier == .poor { return "High \(ping) ms ping · \(jitter) ms jitter causes lag spikes" }
-            if tier == .fair { return "\(ping) ms ping · \(jitter) ms jitter — playable with slight delay" }
-            return "\(ping) ms ping · \(jitter) ms jitter for responsive online play"
-        case .streaming:
-            if record.downMbps >= 50 { return "\(down) Mbps downlink handles multiple 4K HDR streams" }
-            if record.downMbps >= 25 { return "\(down) Mbps downlink handles smooth 4K streaming" }
-            if record.downMbps >= 10 { return "\(down) Mbps downlink handles HD 1080p streaming" }
-            return "\(down) Mbps downlink may buffer on HD streams"
-        case .videoCalls:
-            if tier == .poor { return "\(up) Mbps uplink & \(ping) ms ping may freeze video calls" }
-            if tier == .fair { return "\(up) Mbps uplink works for calls; disable HD if choppy" }
-            return "\(up) Mbps uplink keeps HD calls clear without dropouts"
-        case .browsing:
-            if tier == .poor { return "\(down) Mbps down feels sluggish on media-heavy pages" }
-            if tier == .fair { return "\(down) Mbps down handles web browsing; large files take longer" }
-            return "\(down) Mbps down loads pages and updates fast"
-        }
-    }
-
-    private static func formattedTime(_ date: Date) -> String {
-        if Calendar.current.isDateInToday(date) {
-            return "Today, \(date.formatted(date: .omitted, time: .shortened))"
-        }
-        return date.formatted(.dateTime.month(.abbreviated).day().hour().minute())
-    }
-
-    private func startTest() {
-        guard !coordinator.isRunning, viewModel.canRunSpeedTest else { return }
-        isResultsDrawerExpanded = true
-        coordinator.inspectedHistoryID = nil
-        isHistoryExpanded = false
-        selectedActivity = nil
-        coordinator.startSpeedTest()
-    }
-
-    private static func speed(_ mbps: Double) -> String {
-        if mbps >= 1_000 { return String(format: "%.2f Gbps", mbps / 1_000) }
-        return String(format: "%.1f Mbps", mbps)
     }
 }
-
-private struct SpeedTestMicroGrid: View {
-    let accent: Color
-
-    var body: some View {
-        Canvas { context, size in
-            var path = Path()
-            stride(from: 0.0, through: size.width, by: 14).forEach { x in
-                path.move(to: CGPoint(x: x, y: 0))
-                path.addLine(to: CGPoint(x: x, y: size.height))
-            }
-            stride(from: 0.0, through: size.height, by: 14).forEach { y in
-                path.move(to: CGPoint(x: 0, y: y))
-                path.addLine(to: CGPoint(x: size.width, y: y))
-            }
-            context.stroke(path, with: .color(accent.opacity(0.055)), lineWidth: 0.5)
-        }
-        .accessibilityHidden(true)
-    }
-}
-
-private enum SpeedTestActivity: String, CaseIterable, Identifiable {
-    case gaming
-    case streaming
-    case videoCalls
-    case browsing
-
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .gaming: "Gaming"
-        case .streaming: "Streaming"
-        case .videoCalls: "Video Calls"
-        case .browsing: "Browsing"
-        }
-    }
-
-    var symbol: String {
-        switch self {
-        case .gaming: "gamecontroller.fill"
-        case .streaming: "tv.fill"
-        case .videoCalls: "video.fill"
-        case .browsing: "globe"
-        }
-    }
-}
-
-private enum ActivityStrengthTier: Int {
-    case poor = 1
-    case fair = 2
-    case good = 3
-    case great = 4
-
-    var title: String {
-        switch self {
-        case .great: "Great"
-        case .good: "Good"
-        case .fair: "Fair"
-        case .poor: "Poor"
-        }
-    }
-
-    var color: Color {
-        switch self {
-        case .great: .green
-        case .good: .cyan
-        case .fair: .orange
-        case .poor: .red
-        }
-    }
-
-    static func rating(for activity: SpeedTestActivity, record: SpeedTestRecord) -> ActivityStrengthTier {
-        let ping = record.pingMs
-        let jitter = record.jitterMs
-        let down = record.downMbps
-        let up = record.upMbps
-
-        switch activity {
-        case .gaming:
-            if ping <= 20 && jitter <= 5 && down >= 15 && up >= 5 { return .great }
-            if ping <= 45 && jitter <= 12 && down >= 10 && up >= 3 { return .good }
-            if ping <= 80 && jitter <= 25 && down >= 5 && up >= 1 { return .fair }
-            return .poor
-        case .streaming:
-            if down >= 50 { return .great }
-            if down >= 25 { return .good }
-            if down >= 10 { return .fair }
-            return .poor
-        case .videoCalls:
-            if up >= 15 && down >= 15 && ping <= 40 && jitter <= 10 { return .great }
-            if up >= 5 && down >= 8 && ping <= 75 && jitter <= 20 { return .good }
-            if up >= 2 && down >= 3 && ping <= 120 { return .fair }
-            return .poor
-        case .browsing:
-            if down >= 40 && ping <= 50 { return .great }
-            if down >= 15 && ping <= 100 { return .good }
-            if down >= 5 { return .fair }
-            return .poor
-        }
-    }
-}
-
 private struct HomeSummaryRow: View {
     let summary: DataUsageSummary
     let onlineCount: Int

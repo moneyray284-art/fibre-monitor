@@ -163,7 +163,7 @@ private struct DiagnosisCheckRow: View {
     private func actionHint(for action: ConnectionDiagnosisAction) -> String {
         switch action {
         case .reviewWiFiBands: "Dismisses this sheet and opens Wi-Fi settings."
-        case .runSpeedTest: "Dismisses this sheet and starts a speed test on Home."
+        case .runSpeedTest: "Dismisses this sheet and starts a speed test in the Speed tab."
         }
     }
 
