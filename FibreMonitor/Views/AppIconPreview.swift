@@ -48,8 +48,15 @@ struct LinkWaveAppIconPreview: View {
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .fill(backgroundGradient)
 
+            RadialGradient(
+                colors: [glowColor.opacity(0.28), .clear],
+                center: .center,
+                startRadius: 2,
+                endRadius: 34
+            )
+
             artwork
-                .padding(13)
+                .padding(11)
         }
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay {
@@ -59,10 +66,14 @@ struct LinkWaveAppIconPreview: View {
         .shadow(color: .black.opacity(0.17), radius: 5, y: 3)
     }
 
+    private var glowColor: Color {
+        choice == .classic ? Color(red: 0.13, green: 0.83, blue: 0.93) : logoColor
+    }
+
     private var backgroundGradient: LinearGradient {
         let colors: [Color] = choice == .classic
-            ? [Color(red: 0.18, green: 0.47, blue: 0.94), Color(red: 0.055, green: 0.15, blue: 0.38)]
-            : [Color(red: 0.09, green: 0.20, blue: 0.32), Color(red: 0.025, green: 0.045, blue: 0.09)]
+            ? [Color(red: 0.07, green: 0.20, blue: 0.36), Color(red: 0.025, green: 0.075, blue: 0.14)]
+            : [Color(red: 0.055, green: 0.14, blue: 0.23), Color(red: 0.02, green: 0.045, blue: 0.08)]
         return LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing)
     }
 
@@ -70,134 +81,216 @@ struct LinkWaveAppIconPreview: View {
     private var artwork: some View {
         switch choice {
         case .launchArcs:
-            LinkWaveIconArcMark().stroke(logoColor, style: StrokeStyle(lineWidth: 3.4, lineCap: .round, lineJoin: .round))
-                .frame(width: 39, height: 40)
+            PrismWavePreviewMark(accent: logoColor)
         case .monogramI:
-            HarmonicNodeIPreview(color: logoColor, stem: logoColor)
-                .frame(width: 16, height: 40)
+            OrbitalPulsePreviewMark(accent: logoColor)
         case .arcsI:
-            HStack(spacing: 2) {
-                LinkWaveIconArcMark().stroke(logoColor, style: StrokeStyle(lineWidth: 3.2, lineCap: .round, lineJoin: .round))
-                    .frame(width: 31, height: 38)
-                HarmonicNodeIPreview(color: logoColor, stem: logoColor)
-                    .frame(width: 13, height: 38)
-            }
+            FibreBoltPreviewMark(accent: logoColor)
         case .linkRing:
-            LinkWaveLinkRing(accent: logoColor)
-                .frame(width: 43, height: 40)
+            FibrePrismPreviewMark(accent: logoColor)
         case .wavefrontW:
-            LinkWaveWaveW().stroke(logoColor, style: StrokeStyle(lineWidth: 4.2, lineCap: .round, lineJoin: .round))
-                .frame(width: 43, height: 35)
+            InfinityLinkPreviewMark(accent: logoColor)
         case .classic, .orange, .blue, .purple, .green:
             ClassicWiFiPreviewMark()
-                .frame(width: 38, height: 38)
         }
     }
 }
 
 private struct ClassicWiFiPreviewMark: View {
-    private let blue = Color(red: 93.0 / 255.0, green: 205.0 / 255.0, blue: 226.0 / 255.0)
+    private let cyan = Color(red: 0.13, green: 0.83, blue: 0.93)
+    private let soft = Color(red: 0.40, green: 0.91, blue: 0.98)
 
     var body: some View {
         GeometryReader { geometry in
-            let center = CGPoint(x: geometry.size.width / 2, y: geometry.size.height * 0.73)
+            let center = CGPoint(x: geometry.size.width / 2, y: geometry.size.height * 0.78)
             ZStack {
                 Path { path in
-                    for fraction in [0.44, 0.31, 0.18] {
+                    for fraction in [0.56, 0.38, 0.21] {
                         path.addArc(
                             center: center,
                             radius: geometry.size.width * fraction,
-                            startAngle: .degrees(225),
-                            endAngle: .degrees(315),
+                            startAngle: .degrees(224),
+                            endAngle: .degrees(316),
                             clockwise: false
                         )
                     }
                 }
-                .stroke(blue, style: StrokeStyle(lineWidth: 2.8, lineCap: .round, lineJoin: .round))
+                .stroke(
+                    LinearGradient(colors: [soft, cyan], startPoint: .top, endPoint: .bottom),
+                    style: StrokeStyle(lineWidth: 3.4, lineCap: .round, lineJoin: .round)
+                )
 
                 Circle()
-                    .fill(blue)
-                    .frame(width: 5, height: 5)
+                    .fill(soft)
+                    .frame(width: 6.5, height: 6.5)
                     .position(center)
             }
         }
     }
 }
 
-private struct HarmonicNodeIPreview: View {
-    let color: Color
-    let stem: Color
+private struct PrismWavePreviewMark: View {
+    let accent: Color
 
     var body: some View {
-        GeometryReader { geometry in
-            let scale = geometry.size.height / 31
-            ZStack(alignment: .top) {
+        GeometryReader { geo in
+            let w = geo.size.width
+            let h = geo.size.height
+            ZStack {
+                wavePath(w: w, h: h, yOffset: -h * 0.14)
+                    .stroke(accent.opacity(0.32), style: StrokeStyle(lineWidth: 2.0, lineCap: .round))
+                wavePath(w: w, h: h, yOffset: h * 0.14)
+                    .stroke(accent.opacity(0.55), style: StrokeStyle(lineWidth: 2.6, lineCap: .round))
+                wavePath(w: w, h: h, yOffset: 0)
+                    .stroke(accent, style: StrokeStyle(lineWidth: 4.4, lineCap: .round))
                 Circle()
-                    .stroke(color.opacity(0.72), lineWidth: max(1, scale))
-                    .frame(width: 6 * scale, height: 6 * scale)
-                    .position(x: geometry.size.width / 2, y: 5.5 * scale)
-                Circle()
-                    .fill(color)
-                    .frame(width: 4.5 * scale, height: 4.5 * scale)
-                    .position(x: geometry.size.width / 2, y: 7.75 * scale)
-                Capsule()
-                    .fill(stem)
-                    .frame(width: 3.2 * scale, height: 17 * scale)
-                    .position(x: geometry.size.width / 2, y: 21.5 * scale)
+                    .fill(.white.opacity(0.92))
+                    .frame(width: 4.5, height: 4.5)
+                    .position(x: w * 0.92, y: h * 0.36)
             }
         }
     }
-}
 
-/// Uses the same three bezier arcs and proportions as the launch mark.
-private struct LinkWaveIconArcMark: Shape {
-    func path(in rect: CGRect) -> Path {
-        func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
-            CGPoint(x: rect.minX + x * rect.width, y: rect.minY + y * rect.height)
-        }
-
+    private func wavePath(w: CGFloat, h: CGFloat, yOffset: CGFloat) -> Path {
         var path = Path()
-        path.move(to: point(0.61, 0.04))
-        path.addCurve(to: point(0.61, 0.96), control1: point(1.02, 0.24), control2: point(1.02, 0.76))
-        path.move(to: point(0.39, 0.20))
-        path.addCurve(to: point(0.39, 0.80), control1: point(0.72, 0.34), control2: point(0.72, 0.66))
-        path.move(to: point(0.18, 0.35))
-        path.addCurve(to: point(0.18, 0.65), control1: point(0.39, 0.43), control2: point(0.39, 0.57))
+        path.move(to: CGPoint(x: w * 0.08, y: h * 0.62 + yOffset))
+        path.addCurve(
+            to: CGPoint(x: w * 0.50, y: h * 0.50 + yOffset),
+            control1: CGPoint(x: w * 0.24, y: h * 0.32 + yOffset),
+            control2: CGPoint(x: w * 0.39, y: h * 0.32 + yOffset)
+        )
+        path.addCurve(
+            to: CGPoint(x: w * 0.92, y: h * 0.36 + yOffset),
+            control1: CGPoint(x: w * 0.61, y: h * 0.68 + yOffset),
+            control2: CGPoint(x: w * 0.76, y: h * 0.68 + yOffset)
+        )
         return path
     }
 }
 
-private struct LinkWaveLinkRing: View {
+private struct OrbitalPulsePreviewMark: View {
     let accent: Color
 
     var body: some View {
         ZStack {
             Circle()
-                .trim(from: 0.04, to: 0.46)
-                .stroke(accent, style: StrokeStyle(lineWidth: 4.2, lineCap: .round))
-                .rotationEffect(.degrees(42))
+                .stroke(accent.opacity(0.24), lineWidth: 2.0)
             Circle()
-                .trim(from: 0.54, to: 0.96)
-                .stroke(.white, style: StrokeStyle(lineWidth: 4.2, lineCap: .round))
-                .rotationEffect(.degrees(42))
-            Circle().fill(accent).frame(width: 5, height: 5).offset(x: 15, y: -14)
-            Circle().fill(.white).frame(width: 5, height: 5).offset(x: -15, y: 14)
+                .trim(from: 0.75, to: 0.94)
+                .stroke(accent, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+            Circle()
+                .stroke(accent.opacity(0.48), lineWidth: 2.4)
+                .padding(7)
+            Circle()
+                .trim(from: 0.50, to: 0.75)
+                .stroke(accent, style: StrokeStyle(lineWidth: 2.8, lineCap: .round))
+                .padding(7)
+            Circle()
+                .fill(accent.opacity(0.24))
+                .frame(width: 17, height: 17)
+            Circle()
+                .fill(accent)
+                .frame(width: 11, height: 11)
+            Circle()
+                .fill(.white.opacity(0.92))
+                .frame(width: 4.5, height: 4.5)
         }
     }
 }
 
-private struct LinkWaveWaveW: Shape {
-    func path(in rect: CGRect) -> Path {
-        func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
-            CGPoint(x: rect.minX + x * rect.width, y: rect.minY + y * rect.height)
-        }
+private struct FibreBoltPreviewMark: View {
+    let accent: Color
 
+    var body: some View {
+        GeometryReader { geo in
+            let w = geo.size.width
+            let h = geo.size.height
+            let center = CGPoint(x: w / 2, y: h / 2)
+            let arcRadius = min(w, h) * 0.44
+
+            ZStack {
+                Path { path in
+                    path.addArc(center: center, radius: arcRadius, startAngle: .degrees(146), endAngle: .degrees(214), clockwise: false)
+                    path.move(to: CGPoint(x: center.x + arcRadius * cos(-34 * .pi / 180), y: center.y + arcRadius * sin(-34 * .pi / 180)))
+                    path.addArc(center: center, radius: arcRadius, startAngle: .degrees(-34), endAngle: .degrees(34), clockwise: false)
+                }
+                .stroke(accent.opacity(0.38), style: StrokeStyle(lineWidth: 2.4, lineCap: .round))
+
+                Path { path in
+                    path.move(to: CGPoint(x: w * 0.56, y: h * 0.08))
+                    path.addLine(to: CGPoint(x: w * 0.25, y: h * 0.54))
+                    path.addLine(to: CGPoint(x: w * 0.47, y: h * 0.54))
+                    path.addLine(to: CGPoint(x: w * 0.42, y: h * 0.92))
+                    path.addLine(to: CGPoint(x: w * 0.75, y: h * 0.46))
+                    path.addLine(to: CGPoint(x: w * 0.53, y: h * 0.46))
+                    path.closeSubpath()
+                }
+                .fill(accent)
+            }
+        }
+    }
+}
+
+private struct FibrePrismPreviewMark: View {
+    let accent: Color
+
+    var body: some View {
+        ZStack {
+            HexagonShape()
+                .fill(accent.opacity(0.14))
+            HexagonShape()
+                .stroke(accent, style: StrokeStyle(lineWidth: 2.6, lineJoin: .round))
+            HexagonShape()
+                .fill(accent.opacity(0.22))
+                .padding(8)
+            HexagonShape()
+                .stroke(accent.opacity(0.85), style: StrokeStyle(lineWidth: 1.6, lineJoin: .round))
+                .padding(8)
+            Circle()
+                .fill(accent)
+                .frame(width: 11, height: 11)
+            Circle()
+                .fill(.white.opacity(0.92))
+                .frame(width: 4.5, height: 4.5)
+        }
+    }
+}
+
+private struct HexagonShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        let center = CGPoint(x: rect.midX, y: rect.midY)
+        let radius = min(rect.width, rect.height) / 2
         var path = Path()
-        path.move(to: point(0.04, 0.18))
-        path.addCurve(to: point(0.27, 0.78), control1: point(0.13, 0.18), control2: point(0.16, 0.78))
-        path.addCurve(to: point(0.50, 0.30), control1: point(0.35, 0.78), control2: point(0.41, 0.30))
-        path.addCurve(to: point(0.73, 0.78), control1: point(0.59, 0.30), control2: point(0.65, 0.78))
-        path.addCurve(to: point(0.96, 0.18), control1: point(0.84, 0.78), control2: point(0.87, 0.18))
+        for idx in 0..<6 {
+            let angle = CGFloat(-90 + idx * 60) * .pi / 180
+            let pt = CGPoint(x: center.x + cos(angle) * radius, y: center.y + sin(angle) * radius)
+            if idx == 0 { path.move(to: pt) } else { path.addLine(to: pt) }
+        }
+        path.closeSubpath()
         return path
+    }
+}
+
+private struct InfinityLinkPreviewMark: View {
+    let accent: Color
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = geo.size.width
+            let h = geo.size.height
+            let pillW = w * 0.56
+            let pillH = h * 0.44
+            ZStack {
+                Capsule()
+                    .stroke(accent, lineWidth: 4.2)
+                    .frame(width: pillW, height: pillH)
+                    .offset(x: -w * 0.19)
+                Capsule()
+                    .stroke(.white.opacity(0.95), lineWidth: 4.2)
+                    .frame(width: pillW, height: pillH)
+                    .offset(x: w * 0.19)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
     }
 }

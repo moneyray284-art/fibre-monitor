@@ -116,11 +116,11 @@ public enum AppIconChoice: String, CaseIterable, Identifiable, Hashable {
     public var id: String { rawValue }
     public var title: String {
         switch self {
-        case .launchArcs: "Arcs"
-        case .monogramI: "Link i"
-        case .arcsI: "Arcs + i"
-        case .linkRing: "Link Ring"
-        case .wavefrontW: "Wave W"
+        case .launchArcs: "Prism Wave"
+        case .monogramI: "Orbital Pulse"
+        case .arcsI: "Fibre Bolt"
+        case .linkRing: "Fibre Prism"
+        case .wavefrontW: "Infinity Link"
         case .classic: "Classic"
         case .orange: "Orange"
         case .blue: "Blue"
