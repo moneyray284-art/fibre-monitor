@@ -282,4 +282,60 @@ final class RouterProfileTests: XCTestCase {
         XCTAssertEqual(settings.activeProfile?.host, "192.168.100.1")
         XCTAssertFalse(vm.shouldSuggestFallbackHost)
     }
+
+    @MainActor
+    func testRefreshAllWaitsForRouterSelectionAndSettingsDismissPreservesLogout() async {
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = InMemoryPasswordStore()
+        let settings = SettingsStore(defaults: defaults, passwordStore: store)
+
+        let profileA = settings.addProfile(
+            RouterProfile(name: "Router A", host: "192.168.100.1", username: "root"),
+            password: "pwA",
+            select: true
+        )
+        _ = settings.addProfile(
+            RouterProfile.mtnTemplate(),
+            password: "pwB",
+            select: false
+        )
+
+        let t = FakeTransport()
+        t.on("/asp/GetRandCount.asp", Fixtures.token)
+        t.on("/login.cgi", Fixtures.loginOk)
+        t.on("/index.asp", Fixtures.indexPage)
+        t.on("/html/ssmp/common/GetRandToken.asp", Fixtures.token)
+        t.on("/logout.cgi", "")
+        t.on("/html/bbsp/common/get_wan_list_pppwanstat.asp",
+             Fixtures.pppStats(sent: "1000", received: "2000"))
+        t.on("/html/bbsp/common/getwanlist.asp", Fixtures.wanList)
+        t.on("/html/amp/common/getSmartDiagnoseResult.asp", Fixtures.smartDiagnose)
+        t.on("/html/ssmp/common/getOpticTxRx.asp", Fixtures.opticTxRx)
+        t.on("/html/amp/common/wlan_list.asp", Fixtures.wlanList(radio1: true, radio2: true))
+        t.on("/html/ssmp/deviceinfo/deviceinfo.asp", Fixtures.deviceInfoPage)
+        t.on("/html/bbsp/common/GetLanUserDevInfo.asp", Fixtures.devices)
+        t.on("/html/bbsp/dhcpservercfg/dhcp2.asp", Fixtures.dhcpPage)
+
+        let vm = MonitorViewModel(settings: settings, transport: t)
+        XCTAssertTrue(vm.awaitingRouterSelection)
+
+        // Launch refresh must not contact any router while the launch picker is waiting.
+        await vm.refreshAll(forceReauthIfNeeded: true)
+        XCTAssertTrue(t.recordedRequests.isEmpty, "refreshAll should not send requests while awaitingRouterSelection")
+
+        // Connect to router A, then explicitly log out.
+        await vm.switchRouter(to: profileA)
+        XCTAssertTrue(vm.isConnected)
+        await vm.logoutSession()
+        XCTAssertTrue(vm.isLoggedOut)
+        let requestCountAfterLogout = t.recordedRequests.count
+
+        // Dismissing Settings after an explicit logout must NOT log back in.
+        vm.settingsDidDismiss()
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertTrue(vm.isLoggedOut)
+        XCTAssertFalse(vm.isConnected)
+        XCTAssertEqual(t.recordedRequests.count, requestCountAfterLogout)
+    }
 }

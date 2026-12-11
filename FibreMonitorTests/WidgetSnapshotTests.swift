@@ -54,4 +54,45 @@ final class WidgetSnapshotTests: XCTestCase {
         XCTAssertEqual(RouterSnapshotCache.dailyAverage(for: summary, monthTotal: 600, at: day10), 300)
         XCTAssertNil(RouterSnapshotCache.dailyAverage(for: DataUsageSummary(), monthTotal: 0, at: day10))
     }
+
+    @MainActor
+    func testUpdateUsageGuardsMismatchedProfileAndClearRemovesMatchingSnapshot() {
+        let profileA = UUID().uuidString
+        let profileB = UUID().uuidString
+        defer {
+            RouterSnapshotCache.clear(ifMatchingProfileID: profileA)
+            RouterSnapshotCache.clear(ifMatchingProfileID: profileB)
+        }
+
+        let initialSummary = DataUsageSummary(todayDownloadBytes: 100, todayUploadBytes: 50)
+        RouterSnapshotCache.save(
+            rxPowerDbm: -19.5,
+            routerHost: "192.168.100.1",
+            routerProfileID: profileA,
+            routerModel: "HG8145X6",
+            routerName: "Home Fibre",
+            summary: initialSummary,
+            onlineClientCount: 5,
+            offlineClientCount: 2,
+            pppoeUptimeSeconds: 3600,
+            at: Date()
+        )
+
+        // Updating with a different profile ID must not overwrite profile A's snapshot.
+        let otherSummary = DataUsageSummary(todayDownloadBytes: 999, todayUploadBytes: 888)
+        RouterSnapshotCache.updateUsage(summary: otherSummary, routerProfileID: profileB, at: Date())
+        XCTAssertEqual(RouterSnapshotCache.load()?.todayDownloadBytes, 100)
+        XCTAssertEqual(RouterSnapshotCache.load()?.routerName, "Home Fibre")
+
+        // Updating with the matching profile ID updates usage while preserving router metadata.
+        RouterSnapshotCache.updateUsage(summary: otherSummary, routerProfileID: profileA, at: Date())
+        XCTAssertEqual(RouterSnapshotCache.load()?.todayDownloadBytes, 999)
+        XCTAssertEqual(RouterSnapshotCache.load()?.routerName, "Home Fibre")
+
+        // Clearing with a non-matching ID leaves the snapshot intact; matching ID clears it.
+        RouterSnapshotCache.clear(ifMatchingProfileID: profileB)
+        XCTAssertNotNil(RouterSnapshotCache.load())
+        RouterSnapshotCache.clear(ifMatchingProfileID: profileA)
+        XCTAssertNil(RouterSnapshotCache.load())
+    }
 }

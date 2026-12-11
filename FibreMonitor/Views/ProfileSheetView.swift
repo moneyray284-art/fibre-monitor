@@ -20,9 +20,11 @@ struct ProfileSheetView: View {
     @ObservedObject var viewModel: MonitorViewModel
     @ObservedObject private var avatarStore: ProfileAvatarStore
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.linkWaveThemePalette) private var palette
 
     @State private var editingProfileID: UUID?
     @StateObject private var draft: ProfileDraftStore
+    @State private var didChangePhoto = false
     @State private var selectedPhoto: PhotosPickerItem?
     @State private var isShowingPhotos = false
     @State private var isImportingFile = false
@@ -190,7 +192,12 @@ struct ProfileSheetView: View {
             } else {
                 Image(systemName: "person.fill")
                     .font(.system(size: 28, weight: .medium))
+                    .foregroundStyle(palette.textSecondary.color)
                     .frame(width: 64, height: 64)
+                    .background(
+                        palette.backgroundTertiary.opacity(0.65),
+                        in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    )
             }
         }
         .accessibilityLabel(draft.profilePhotoData == nil ? "Default profile silhouette" : "Profile picture preview")
@@ -211,7 +218,20 @@ struct ProfileSheetView: View {
         let cleanProfileName = draft.profileName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanProfileName.isEmpty else { return }
         let cleanRouterName = draft.routerName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if didChangePhoto {
+            if let photoData = draft.profilePhotoData {
+                do {
+                    try avatarStore.saveJPEGData(photoData, for: profile.id)
+                } catch {
+                    errorMessage = error.localizedDescription
+                    return
+                }
+            } else {
+                avatarStore.remove(for: profile.id)
+            }
+        }
         settings.updateProfileNames(id: profile.id, profileName: cleanProfileName, routerName: cleanRouterName)
+        viewModel.refreshLiveActivity(force: true)
         dismiss()
     }
 
@@ -223,8 +243,8 @@ struct ProfileSheetView: View {
     }
 
     private func removePhoto() {
-        avatarStore.remove(for: editingProfileID)
         draft.profilePhotoData = nil
+        didChangePhoto = true
     }
 
     @MainActor
@@ -261,8 +281,9 @@ struct ProfileSheetView: View {
 
     private func persistSelectedImage(_ data: Data) {
         do {
-            let fittedData = try avatarStore.saveSelectedImageData(data, for: editingProfileID)
+            let fittedData = try avatarStore.prepareSelectedImageData(data)
             draft.profilePhotoData = fittedData
+            didChangePhoto = true
         } catch {
             errorMessage = error.localizedDescription
         }

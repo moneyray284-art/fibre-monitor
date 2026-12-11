@@ -385,7 +385,16 @@ public final class MonitorViewModel: ObservableObject {
     public func endForegroundSession() async {
         isForegroundSessionReady = false
         cancelRouterRecovery()
-        RouterSnapshotCache.updateUsage(summary: settings.dataUsageSummary, at: Date())
+        if let profile = settings.activeProfile, isConnected || lastUpdate != nil {
+            RouterSnapshotCache.updateUsage(
+                summary: settings.dataUsageSummary,
+                routerProfileID: profile.id.uuidString,
+                routerHost: profile.host,
+                at: Date()
+            )
+        }
+        traffic.downloadMbps = 0
+        traffic.uploadMbps = 0
         refreshLiveActivity(force: true)
         resetReachabilityFailures()
         await client.logout()
@@ -498,15 +507,19 @@ public final class MonitorViewModel: ObservableObject {
         }
     }
 
-    private func refreshLiveActivity(force: Bool = false) {
+    func refreshLiveActivity(force: Bool = false) {
         #if canImport(ActivityKit)
         if #available(iOS 16.1, *) {
-            let name = settings.activeProfile?.routerName ?? settings.activeProfile?.name ?? "LinkWave"
+            let name = settings.activeProfile?.routerDisplayName ?? settings.activeProfile?.name ?? "LinkWave"
             let enabled = settings.liveActivityEnabled
             let connected = isConnected && !isLoggedOut
             let downloadMbps = traffic.downloadMbps
             let uploadMbps = traffic.uploadMbps
-            let snapshot = RouterSnapshotCache.load()
+            let summary = settings.dataUsageSummary
+            let todaySum = summary.todayDownloadBytes.addingReportingOverflow(summary.todayUploadBytes)
+            let todayTotalBytes = todaySum.overflow ? UInt64.max : todaySum.partialValue
+            let rxPowerDbm = optical.rxPowerDbm
+            let onlineClientCount = homeOnlineDeviceCount
             let speedTestActive = isSpeedTestRunning
             Task {
                 await LiveActivityManager.shared.update(
@@ -515,7 +528,9 @@ public final class MonitorViewModel: ObservableObject {
                     routerName: name,
                     downloadMbps: downloadMbps,
                     uploadMbps: uploadMbps,
-                    snapshot: snapshot,
+                    todayTotalBytes: todayTotalBytes,
+                    rxPowerDbm: rxPowerDbm,
+                    onlineClientCount: onlineClientCount,
                     speedTestActive: speedTestActive,
                     force: force
                 )
@@ -610,16 +625,22 @@ public final class MonitorViewModel: ObservableObject {
         reconnectToSavedConfiguration(force: true)
     }
 
-    /// Revalidates the router session whenever the Settings destination closes, even if the
-    /// user did not change a profile during that visit. This also clears any cached lockout.
+    /// Revalidates the router session when Settings closes if configuration changed
+    /// or the session is currently disconnected/locked — without undoing an explicit logout
+    /// or tearing down a healthy active session.
     public func settingsDidDismiss() {
-        if settingsReconnectTask != nil { return }
-        if connectionState == .connected,
-           let lastUpdate,
-           Date().timeIntervalSince(lastUpdate) < 3 {
+        if settingsReconnectTask != nil || isLoggedOut { return }
+        if currentRouterConfiguration != lastObservedRouterConfiguration {
+            reconnectToSavedConfiguration(force: false)
             return
         }
-        reconnectToSavedConfiguration(force: true)
+        if connectionState == .connected {
+            refreshLiveActivity(force: true)
+            return
+        }
+        if connectionState == .temporarilyLocked || connectionState == .invalidCredentials || connectionState == .offline {
+            reconnectToSavedConfiguration(force: true)
+        }
     }
 
     private func reconnectToSavedConfiguration(force: Bool) {
@@ -722,6 +743,7 @@ public final class MonitorViewModel: ObservableObject {
     }
 
     public func refreshAll(forceReauthIfNeeded: Bool = true) async {
+        guard !awaitingRouterSelection else { return }
         guard routerRequestsAllowed else {
             isConnected = false
             isAuthenticated = false

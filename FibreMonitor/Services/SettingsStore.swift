@@ -754,6 +754,7 @@ public final class SettingsStore: ObservableObject {
         let trimmedRouterName = routerName.trimmingCharacters(in: .whitespacesAndNewlines)
         profiles[index].routerName = trimmedRouterName.isEmpty ? nil : trimmedRouterName
         saveProfiles()
+        RouterSnapshotCache.updateRouterName(profiles[index].routerDisplayName, forProfileID: id.uuidString)
     }
 
     public func deleteProfile(_ id: UUID) {
@@ -763,6 +764,7 @@ public final class SettingsStore: ObservableObject {
         saveUsage()
         profileAliases.removeValue(forKey: id.uuidString)
         saveAliases()
+        RouterSnapshotCache.clear(ifMatchingProfileID: id.uuidString)
         if activeProfileId == id {
             activeProfileId = profiles.first?.id
         }
@@ -835,12 +837,16 @@ public final class SettingsStore: ObservableObject {
         }
         usage.lastDownloadCounter = download
         usage.lastUploadCounter = upload
-        usage.totalDownloadBytes += downloadDelta
-        usage.totalUploadBytes += uploadDelta
+        let totalDown = usage.totalDownloadBytes.addingReportingOverflow(downloadDelta)
+        let totalUp = usage.totalUploadBytes.addingReportingOverflow(uploadDelta)
+        usage.totalDownloadBytes = totalDown.overflow ? UInt64.max : totalDown.partialValue
+        usage.totalUploadBytes = totalUp.overflow ? UInt64.max : totalUp.partialValue
 
         var day = usage.days[dayKey] ?? ProfileUsage.Day()
-        day.downloadBytes += downloadDelta
-        day.uploadBytes += uploadDelta
+        let dayDown = day.downloadBytes.addingReportingOverflow(downloadDelta)
+        let dayUp = day.uploadBytes.addingReportingOverflow(uploadDelta)
+        day.downloadBytes = dayDown.overflow ? UInt64.max : dayDown.partialValue
+        day.uploadBytes = dayUp.overflow ? UInt64.max : dayUp.partialValue
         usage.days[dayKey] = day
 
         usage.observedDayKeys = observedDays.sorted()

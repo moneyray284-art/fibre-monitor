@@ -104,7 +104,7 @@ public struct MainTabView: View {
             }
         }
         .task {
-            guard viewModel.settings.isConfigured else { return }
+            guard viewModel.settings.isConfigured, !viewModel.awaitingRouterSelection else { return }
             await viewModel.refreshAll(forceReauthIfNeeded: true)
         }
         .onChange(of: scenePhase) { phase in
@@ -239,8 +239,6 @@ public struct MainTabView: View {
                 } else {
                     beginForegroundMonitoring()
                 }
-            } else if viewModel.isForegroundSessionReady {
-                startLiveTrafficFeed()
             }
         }
     }

@@ -63,6 +63,7 @@ public struct SettingsTabView: View {
             Button("Delete Profile", role: .destructive) {
                 if let profile = pendingDelete {
                     let wasActive = profile.id == settings.activeProfile?.id
+                    ProfileAvatarStore.shared.remove(for: profile.id)
                     settings.deleteProfile(profile.id)
                     Haptics.notify(.warning)
                     if wasActive { viewModel.settingsChanged() }
@@ -231,7 +232,7 @@ public struct SettingsTabView: View {
                     .clipped()
 
                     Text("App Icon")
-                        .foregroundStyle(.primary)
+                        .foregroundStyle(palette.textPrimary.color)
                     Spacer(minLength: 6)
                     Text("\(settings.appIconChoice.title) · \(settings.logoColor.title)")
                         .font(.caption)

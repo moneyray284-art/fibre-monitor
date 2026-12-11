@@ -126,6 +126,7 @@ public struct DashboardView: View {
 
     private var connectionDiagnosis: ConnectionDiagnosis {
         let summary = settings.dataUsageSummary
+        let todaySum = summary.todayDownloadBytes.addingReportingOverflow(summary.todayUploadBytes)
         let snapshot = RouterSnapshot(
             routerProfileID: settings.activeProfile?.id.uuidString,
             routerHost: settings.activeProfile?.host,
@@ -133,9 +134,10 @@ public struct DashboardView: View {
             rxPowerDbm: viewModel.optical.rxPowerDbm,
             todayDownloadBytes: summary.todayDownloadBytes,
             todayUploadBytes: summary.todayUploadBytes,
+            todayTotalBytes: todaySum.overflow ? UInt64.max : todaySum.partialValue,
             onlineClientCount: viewModel.homeOnlineDeviceCount,
             offlineClientCount: viewModel.homeOfflineDeviceCount,
-            pppoeUptimeSeconds: viewModel.wan.uptimeSeconds,
+            pppoeUptimeSeconds: viewModel.wan.uptimeSeconds > 0 ? viewModel.wan.uptimeSeconds : nil,
             updatedAt: viewModel.lastUpdate ?? Date()
         )
         return NetworkInsightsAnalyzer.diagnose(
@@ -289,7 +291,7 @@ private struct RouterHeaderCard: View {
         )
         .animation(.easeInOut(duration: 0.18), value: surfaceStyle)
         .animation(.easeInOut(duration: 0.18), value: colorScheme)
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .contain)
     }
 
     @ViewBuilder
@@ -654,12 +656,25 @@ private struct FibreSignalMeter: View {
     let primary: Color
     let secondary: Color
 
+    private var isOverloaded: Bool {
+        guard let rxPowerDbm else { return false }
+        return rxPowerDbm > -8
+    }
+
     private var level: Int {
         guard let rxPowerDbm else { return 0 }
+        if rxPowerDbm > -8 { return 1 }
         if rxPowerDbm >= -24 { return 4 }
         if rxPowerDbm > -27 { return 3 }
         if rxPowerDbm > -29 { return 2 }
         return 1
+    }
+
+    private var barColor: Color {
+        guard let rxPowerDbm else { return accent }
+        if rxPowerDbm > -8 || rxPowerDbm <= -27 { return .red }
+        if rxPowerDbm < -24 { return .orange }
+        return accent
     }
 
     var body: some View {
@@ -667,20 +682,26 @@ private struct FibreSignalMeter: View {
             HStack(alignment: .bottom, spacing: 2) {
                 ForEach(0..<4, id: \.self) { index in
                     Capsule()
-                        .fill(index < level ? accent : accent.opacity(0.20))
+                        .fill(index < level ? barColor : barColor.opacity(0.20))
                         .frame(width: 4, height: CGFloat(7 + index * 4))
                 }
             }
             Text(rxPowerDbm.map { String(format: "%.2f dBm", $0) } ?? "— dBm")
                 .font(.caption2.weight(.semibold).monospacedDigit())
-                .foregroundStyle(rxPowerDbm == nil ? secondary : primary)
-            Text("FIBRE RX")
+                .foregroundStyle(isOverloaded ? Color.red : (rxPowerDbm == nil ? secondary : primary))
+            Text(isOverloaded ? "RX OVERLOAD" : "FIBRE RX")
                 .font(.system(size: 8, weight: .bold, design: .rounded))
-                .foregroundStyle(secondary)
+                .foregroundStyle(isOverloaded ? Color.red : secondary)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Fibre signal")
-        .accessibilityValue(rxPowerDbm.map { "\(level) of 4 bars, \(String(format: "%.2f", $0)) dBm" } ?? "Unavailable")
+        .accessibilityValue(
+            rxPowerDbm.map {
+                isOverloaded
+                    ? "Too strong, \(String(format: "%.2f", $0)) dBm"
+                    : "\(level) of 4 bars, \(String(format: "%.2f", $0)) dBm"
+            } ?? "Unavailable"
+        )
     }
 }
 
@@ -1331,7 +1352,7 @@ private struct SpeedTestCard: View {
                             Text(tier.title)
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(tier.color)
-                                .frame(width: 34, alignment: .trailing)
+                                .fixedSize()
                         }
                         .padding(.horizontal, 6)
                         .padding(.vertical, 7)
@@ -1352,8 +1373,8 @@ private struct SpeedTestCard: View {
                 .font(.caption2)
                 .monospacedDigit()
                 .linkWaveText(.secondary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.72)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
@@ -1394,16 +1415,10 @@ private struct SpeedTestCard: View {
     }
 
     private static func formattedTime(_ date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = .current
         if Calendar.current.isDateInToday(date) {
-            formatter.dateFormat = "'Today, 'h:mm a"
-        } else {
-            formatter.dateFormat = "MMM d, h:mm a"
+            return "Today, \(date.formatted(date: .omitted, time: .shortened))"
         }
-        return formatter.string(from: date)
-            .replacingOccurrences(of: "AM", with: "am")
-            .replacingOccurrences(of: "PM", with: "pm")
+        return date.formatted(.dateTime.month(.abbreviated).day().hour().minute())
     }
 
     private func startTest() {

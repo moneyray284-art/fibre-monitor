@@ -6,6 +6,7 @@ struct DiagnoseConnectionSheet: View {
 
     @Environment(\.linkWaveThemePalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dismiss) private var dismiss
     @State private var polishedSummary: String?
 
     var body: some View {
@@ -28,9 +29,14 @@ struct DiagnoseConnectionSheet: View {
                 .padding(.top, 12)
                 .padding(.bottom, 12)
             }
-            .background { LiquidGlassBackground() }
+            .background { LiquidGlassBackground(isSheet: true) }
             .navigationTitle("Connection Diagnosis")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
         }
         .task {
             guard let summary = await ConnectionDiagnosisNarrative.polish(diagnosis) else { return }

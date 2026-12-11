@@ -54,7 +54,7 @@ struct DiagnosticsCard: View {
                     .frame(maxWidth: .infinity)
             }
             .liquidGlassActionButton(tint: viewModel.isDiagnosing ? .red : palette.textAccent)
-            .disabled(!viewModel.isConnected || viewModel.diagnosticHost.trimmingCharacters(in: .whitespaces).isEmpty)
+            .disabled(!viewModel.isDiagnosing && (!viewModel.isConnected || viewModel.diagnosticHost.trimmingCharacters(in: .whitespaces).isEmpty))
 
             if !viewModel.diagnosticOutput.text.isEmpty {
                 ScrollViewReader { proxy in

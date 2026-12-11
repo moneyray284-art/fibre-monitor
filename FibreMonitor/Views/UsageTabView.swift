@@ -121,6 +121,7 @@ public struct UsageTabView: View {
                                 historyRevision: settings.usageHistoryRevision,
                                 todayDownloadBytes: settings.dataUsageSummary.todayDownloadBytes,
                                 todayUploadBytes: settings.dataUsageSummary.todayUploadBytes,
+                                hapticsEnabled: settings.hapticLevel != .off,
                                 onLocalDayRollover: { settings.refreshUsageSummaryForCurrentLocalDay() },
                                 selectedDate: $selectedUsageDay,
                                 selectedMonth: $selectedUsageMonth,
@@ -393,13 +394,13 @@ private struct UsageForecastCard: View {
 
             HStack(spacing: 0) {
                 forecastMetric("Daily Avg", formatGB(forecast.dailyAverageGb))
-                LinkWaveHairlineDivider().frame(width: 0.5, height: 46)
+                LinkWaveHairlineDivider(axis: .vertical).frame(height: 46)
                 forecastMetric(
                     isCurrentMonth ? "Projected" : "Total",
                     isCurrentMonth ? formatGB(forecast.projectedMonthGb) : formatGB(selectedMonthTotalGB),
                     highlighted: true
                 )
-                LinkWaveHairlineDivider().frame(width: 0.5, height: 46)
+                LinkWaveHairlineDivider(axis: .vertical).frame(height: 46)
                 forecastMetric("Peak Day", peakDayValue, subtitle: peakDayDate)
             }
 
@@ -508,7 +509,7 @@ private struct BillingHistoryCard: View {
                     .font(.subheadline.weight(.bold))
                 Spacer()
                 if isCurrentMonth {
-                    Text("Today \(formatGB(summary.todayDownloadBytes + summary.todayUploadBytes))")
+                    Text("Today \(formatGB(saturatingSum(summary.todayDownloadBytes, summary.todayUploadBytes)))")
                         .font(.caption.monospacedDigit())
                         .linkWaveText(.secondary)
                         .lineLimit(1)
@@ -522,7 +523,7 @@ private struct BillingHistoryCard: View {
                     downloadBytes: summary.totalDownloadBytes,
                     uploadBytes: summary.totalUploadBytes,
                     activeDays: nil,
-                    totalBytes: summary.totalDownloadBytes + summary.totalUploadBytes,
+                    totalBytes: saturatingSum(summary.totalDownloadBytes, summary.totalUploadBytes),
                     isViewing: false,
                     action: nil
                 )
@@ -557,6 +558,11 @@ private struct BillingHistoryCard: View {
 
     private func formatGB(_ bytes: UInt64) -> String {
         String(format: "%.2f GB", Double(bytes) / 1_000_000_000)
+    }
+
+    private func saturatingSum(_ lhs: UInt64, _ rhs: UInt64) -> UInt64 {
+        let (total, overflow) = lhs.addingReportingOverflow(rhs)
+        return overflow ? UInt64.max : total
     }
 }
 
@@ -621,6 +627,11 @@ private struct BillingRow: View {
 
     private func formatGB(_ bytes: UInt64) -> String {
         String(format: "%.2f GB", Double(bytes) / 1_000_000_000)
+    }
+
+    private func saturatingSum(_ lhs: UInt64, _ rhs: UInt64) -> UInt64 {
+        let (total, overflow) = lhs.addingReportingOverflow(rhs)
+        return overflow ? UInt64.max : total
     }
 }
 
@@ -687,6 +698,7 @@ private struct UsageAnalyticsHeroCard: View {
     let historyRevision: Int
     let todayDownloadBytes: UInt64
     let todayUploadBytes: UInt64
+    let hapticsEnabled: Bool
     let onLocalDayRollover: () -> Void
     let onBackToCurrentMonth: () -> Void
     @Binding var selectedDate: Date
@@ -703,6 +715,7 @@ private struct UsageAnalyticsHeroCard: View {
         historyRevision: Int,
         todayDownloadBytes: UInt64,
         todayUploadBytes: UInt64,
+        hapticsEnabled: Bool,
         onLocalDayRollover: @escaping () -> Void,
         selectedDate: Binding<Date>,
         selectedMonth: Binding<Date>,
@@ -714,6 +727,7 @@ private struct UsageAnalyticsHeroCard: View {
         self.historyRevision = historyRevision
         self.todayDownloadBytes = todayDownloadBytes
         self.todayUploadBytes = todayUploadBytes
+        self.hapticsEnabled = hapticsEnabled
         self.onLocalDayRollover = onLocalDayRollover
         self.onBackToCurrentMonth = onBackToCurrentMonth
         self._selectedDate = selectedDate
@@ -787,6 +801,7 @@ private struct UsageAnalyticsHeroCard: View {
             dailyBreakdownBody
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
         .linkWaveGlassCard(padding: 0)
         .onAppear {
             onLocalDayRollover()
@@ -874,6 +889,7 @@ private struct UsageAnalyticsHeroCard: View {
                 Spacer(minLength: 4)
                 DualSplitDonut(
                     downloadShare: downloadShare,
+                    hasUsage: selectedTotalBytes > 0,
                     downloadColor: palette.textAccent,
                     uploadColor: .green
                 )
@@ -889,29 +905,26 @@ private struct UsageAnalyticsHeroCard: View {
 
     @ViewBuilder
     private var cycleSummaryBackground: some View {
-        let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
         if colorScheme == .dark {
             ZStack {
-                shape.fill(palette.backgroundPrimary)
+                palette.backgroundPrimary
                 RadialGradient(
                     colors: [palette.textAccent.opacity(0.16), .clear],
                     center: .topTrailing,
                     startRadius: 2,
                     endRadius: 190
                 )
-                .clipShape(shape)
             }
         } else {
             ZStack {
-                shape.fill(palette.backgroundSecondary.opacity(0.96))
-                shape.fill(palette.textAccent.opacity(0.07))
+                palette.backgroundSecondary.opacity(0.96)
+                palette.textAccent.opacity(0.07)
                 RadialGradient(
                     colors: [palette.textAccent.opacity(0.10), .clear],
                     center: .topTrailing,
                     startRadius: 2,
                     endRadius: 190
                 )
-                .clipShape(shape)
             }
         }
     }
@@ -946,10 +959,11 @@ private struct UsageAnalyticsHeroCard: View {
     }
 
     private func legendItem(_ title: String, bytes: UInt64, percentage: CGFloat, tint: Color) -> some View {
-        HStack(spacing: 3) {
+        let uploadPercentText = selectedTotalBytes > 0 ? " (\(Int((percentage * 100).rounded()))%)" : ""
+        return HStack(spacing: 3) {
             Circle().fill(tint).frame(width: 6, height: 6)
             Text(title == "Upload"
-                 ? "Up \(Self.format(bytes)) (\(Int((percentage * 100).rounded()))%)"
+                 ? "Up \(Self.format(bytes))\(uploadPercentText)"
                  : "Down \(Self.format(bytes))")
                 .font(.caption.monospacedDigit())
                 .linkWaveText(.secondary)
@@ -1107,7 +1121,7 @@ private struct UsageAnalyticsHeroCard: View {
                 }
             }
             .frame(height: 138)
-            .modifier(UsageChartSelectionFeedback(selectedDay: selectedDate))
+            .modifier(UsageChartSelectionFeedback(selectedDay: selectedDate, isEnabled: hapticsEnabled))
             monthAxisLabels
         }
         .padding(.bottom, 4)
@@ -1175,24 +1189,29 @@ private struct UsageAnalyticsHeroCard: View {
                     Text("· Partial day")
                         .font(.caption2.monospacedDigit())
                         .linkWaveText(.secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
                 } else if !hasSelectedReading {
                     Text("· No reading recorded")
                         .font(.caption2.monospacedDigit())
                         .linkWaveText(.secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
                 }
-                Spacer()
+                Spacer(minLength: 4)
                 Text("Selected day")
                     .font(.caption2.monospacedDigit())
                     .linkWaveText(.tertiary)
+                    .fixedSize()
             }
 
             HStack(spacing: 8) {
                 usageValue("Download", bytes: selectedPoint?.downloadBytes, tint: palette.textAccent)
-                LinkWaveHairlineDivider()
-                    .frame(width: 0.5, height: 36)
+                LinkWaveHairlineDivider(axis: .vertical)
+                    .frame(height: 36)
                 usageValue("Upload", bytes: selectedPoint?.uploadBytes, tint: .green)
-                LinkWaveHairlineDivider()
-                    .frame(width: 0.5, height: 36)
+                LinkWaveHairlineDivider(axis: .vertical)
+                    .frame(height: 36)
                 usageValue("Total", bytes: selectedPoint?.totalBytes, tint: palette.textAccent)
             }
         }
@@ -1233,6 +1252,7 @@ private struct UsageAnalyticsHeroCard: View {
 
 private struct DualSplitDonut: View {
     let downloadShare: CGFloat
+    let hasUsage: Bool
     let downloadColor: Color
     let uploadColor: Color
 
@@ -1240,33 +1260,38 @@ private struct DualSplitDonut: View {
         ZStack {
             Circle()
                 .stroke(Color.primary.opacity(0.08), lineWidth: 9)
-            Circle()
-                .trim(from: 0, to: downloadShare)
-                .stroke(downloadColor, style: StrokeStyle(lineWidth: 9, lineCap: .round))
-                .rotationEffect(.degrees(-90))
-            Circle()
-                .trim(from: downloadShare, to: 1)
-                .stroke(uploadColor, style: StrokeStyle(lineWidth: 9, lineCap: .round))
-                .rotationEffect(.degrees(-90))
+            if hasUsage {
+                Circle()
+                    .trim(from: 0, to: downloadShare)
+                    .stroke(downloadColor, style: StrokeStyle(lineWidth: 9, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                Circle()
+                    .trim(from: downloadShare, to: 1)
+                    .stroke(uploadColor, style: StrokeStyle(lineWidth: 9, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+            }
             VStack(spacing: 1) {
-                Text("\(Int((downloadShare * 100).rounded()))%")
+                Text(hasUsage ? "\(Int((downloadShare * 100).rounded()))%" : "—")
                     .font(.system(.subheadline, design: .rounded).weight(.bold).monospacedDigit())
                 Text("Down")
                     .font(.caption2)
                     .linkWaveText(.secondary)
             }
         }
-        .accessibilityLabel("Download \(Int((downloadShare * 100).rounded())) percent")
+        .accessibilityLabel(hasUsage ? "Download \(Int((downloadShare * 100).rounded())) percent" : "No usage recorded")
     }
 }
 
 private struct UsageChartSelectionFeedback: ViewModifier {
     let selectedDay: Date
+    let isEnabled: Bool
 
     @ViewBuilder
     func body(content: Content) -> some View {
         if #available(iOS 17.0, *) {
-            content.sensoryFeedback(.selection, trigger: selectedDay)
+            content.sensoryFeedback(.selection, trigger: selectedDay) { _, _ in
+                isEnabled
+            }
         } else {
             content
         }

@@ -13,15 +13,22 @@ public final class LiveActivityManager {
         let routerName: String
         let downloadMbps: Double
         let uploadMbps: Double
-        let snapshot: RouterSnapshot?
+        let todayTotalBytes: UInt64
+        let rxPowerDbm: Double?
+        let onlineClientCount: Int
         let speedTestActive: Bool
         let force: Bool
     }
 
+    private enum PendingAction {
+        case update(UpdateRequest)
+        case endAll
+    }
+
     private var lastUpdate = Date.distantPast
     private var lastSpeedTestActive = false
-    private var isProcessing = false
-    private var pendingRequest: UpdateRequest?
+    private var drainTask: Task<Void, Never>?
+    private var pendingAction: PendingAction?
     private var endGeneration: UInt64 = 0
 
     private init() {}
@@ -32,48 +39,60 @@ public final class LiveActivityManager {
         routerName: String,
         downloadMbps: Double,
         uploadMbps: Double,
-        snapshot: RouterSnapshot?,
+        todayTotalBytes: UInt64,
+        rxPowerDbm: Double?,
+        onlineClientCount: Int,
         speedTestActive: Bool,
         force: Bool = false
     ) async {
+        let mergedForce: Bool
+        if case .update(let existing) = pendingAction {
+            mergedForce = force || existing.force
+        } else {
+            mergedForce = force
+        }
         let request = UpdateRequest(
             enabled: enabled,
             connected: connected,
             routerName: routerName,
             downloadMbps: downloadMbps,
             uploadMbps: uploadMbps,
-            snapshot: snapshot,
+            todayTotalBytes: todayTotalBytes,
+            rxPowerDbm: rxPowerDbm,
+            onlineClientCount: onlineClientCount,
             speedTestActive: speedTestActive,
-            force: force
+            force: mergedForce
         )
-        if isProcessing {
-            let mergedForce = force || (pendingRequest?.force ?? false)
-            pendingRequest = UpdateRequest(
-                enabled: request.enabled,
-                connected: request.connected,
-                routerName: request.routerName,
-                downloadMbps: request.downloadMbps,
-                uploadMbps: request.uploadMbps,
-                snapshot: request.snapshot,
-                speedTestActive: request.speedTestActive,
-                force: mergedForce
-            )
-            return
-        }
-        isProcessing = true
-        defer { isProcessing = false }
-
-        var current: UpdateRequest? = request
-        while let next = current {
-            pendingRequest = nil
-            await apply(next)
-            current = pendingRequest
-        }
+        pendingAction = .update(request)
+        ensureDrainTask()
+        await drainTask?.value
     }
 
     public func endAll() async {
         endGeneration &+= 1
-        pendingRequest = nil
+        pendingAction = .endAll
+        ensureDrainTask()
+        await drainTask?.value
+    }
+
+    private func ensureDrainTask() {
+        guard drainTask == nil else { return }
+        drainTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            while let action = self.pendingAction {
+                self.pendingAction = nil
+                switch action {
+                case .update(let request):
+                    await self.apply(request)
+                case .endAll:
+                    await self.performEndAll()
+                }
+            }
+            self.drainTask = nil
+        }
+    }
+
+    private func performEndAll() async {
         lastUpdate = .distantPast
         lastSpeedTestActive = false
         for activity in Activity<LinkWaveActivityAttributes>.activities {
@@ -84,7 +103,7 @@ public final class LiveActivityManager {
     private func apply(_ request: UpdateRequest) async {
         let startGeneration = endGeneration
         guard request.enabled, request.connected, ActivityAuthorizationInfo().areActivitiesEnabled else {
-            await endAll()
+            await performEndAll()
             return
         }
 
@@ -94,9 +113,9 @@ public final class LiveActivityManager {
         let state = LinkWaveActivityAttributes.ContentState(
             downloadRateBytesPerSec: safeDownloadMbps * 125_000,
             uploadRateBytesPerSec: safeUploadMbps * 125_000,
-            todayTotalBytes: request.snapshot?.todayTotalBytes ?? 0,
-            rxPowerDbm: request.snapshot?.rxPowerDbm,
-            onlineClientCount: request.snapshot?.onlineClientCount ?? 0,
+            todayTotalBytes: request.todayTotalBytes,
+            rxPowerDbm: request.rxPowerDbm,
+            onlineClientCount: request.onlineClientCount,
             isSpeedTestActive: request.speedTestActive,
             speedTestPhase: request.speedTestActive ? "Speed Test running" : nil,
             updatedAt: Date()
@@ -111,8 +130,9 @@ public final class LiveActivityManager {
             activities = []
         }
 
+        guard startGeneration == endGeneration else { return }
+
         if activities.isEmpty {
-            guard startGeneration == endGeneration else { return }
             do {
                 _ = try Activity.request(attributes: attrs, contentState: state, pushType: nil)
                 lastUpdate = Date()
@@ -126,6 +146,7 @@ public final class LiveActivityManager {
         let speedTestChanged = request.speedTestActive != lastSpeedTestActive
         if request.force || speedTestChanged || request.speedTestActive || Date().timeIntervalSince(lastUpdate) >= 3 {
             for activity in activities {
+                guard startGeneration == endGeneration else { return }
                 await activity.update(using: state)
             }
             lastUpdate = Date()

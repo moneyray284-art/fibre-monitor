@@ -35,8 +35,23 @@ public enum RouterSnapshotCache {
         ))
     }
 
-    public static func updateUsage(summary: DataUsageSummary, at date: Date) {
-        var snapshot = read() ?? RouterSnapshot(updatedAt: .distantPast)
+    public static func updateUsage(
+        summary: DataUsageSummary,
+        routerProfileID: String? = nil,
+        routerHost: String? = nil,
+        at date: Date
+    ) {
+        guard var snapshot = read() else { return }
+        if let routerProfileID, let existingID = snapshot.routerProfileID, existingID != routerProfileID {
+            return
+        }
+        if routerProfileID == nil,
+           let routerHost,
+           let existingHost = snapshot.routerHost,
+           existingHost.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            != routerHost.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+            return
+        }
         let today = summary.todayDownloadBytes.addingReportingOverflow(summary.todayUploadBytes)
         let month = summary.monthDownloadBytes.addingReportingOverflow(summary.monthUploadBytes)
         snapshot.todayDownloadBytes = summary.todayDownloadBytes
@@ -48,6 +63,25 @@ public enum RouterSnapshotCache {
         snapshot.dailyAverageBytes = dailyAverage(for: summary, monthTotal: snapshot.monthTotalBytes, at: date)
         snapshot.updatedAt = date
         persist(snapshot)
+    }
+
+    public static func updateRouterName(_ routerName: String?, forProfileID profileID: String) {
+        guard var snapshot = read(), snapshot.routerProfileID == profileID else { return }
+        snapshot.routerName = routerName
+        persist(snapshot)
+    }
+
+    public static func clear(ifMatchingProfileID profileID: String) {
+        guard let snapshot = read(), snapshot.routerProfileID == profileID else { return }
+        UserDefaults.standard.removeObject(forKey: snapshotKey)
+        let group = AppGroupResolver.resolve()
+        UserDefaults(suiteName: group)?.removeObject(forKey: snapshotKey)
+        if let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) {
+            try? FileManager.default.removeItem(at: container.appendingPathComponent("router-snapshot.json"))
+        }
+        #if canImport(WidgetKit)
+        WidgetCenter.shared.reloadAllTimelines()
+        #endif
     }
 
     static func dailyAverage(for summary: DataUsageSummary, monthTotal: UInt64, at date: Date) -> UInt64? {

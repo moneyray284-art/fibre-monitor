@@ -406,29 +406,43 @@ public struct ClientsTabView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            if !isThisPhone && device.port.isWifi {
-                let isBlocked = viewModel.blockedDevices.contains(where: { $0.mac.caseInsensitiveCompare(device.mac) == .orderedSame })
+            HStack(spacing: 8) {
                 Button {
-                    if isBlocked {
-                        if let blocked = viewModel.blockedDevices.first(where: { $0.mac.caseInsensitiveCompare(device.mac) == .orderedSame }) {
-                            Task { await viewModel.unblockWifiDevice(blocked) }
-                        }
-                    } else {
-                        requestBlock(device)
-                    }
+                    selectedDevice = device
                 } label: {
-                    Label(isBlocked ? "Unblock Device" : "Block Device",
-                          systemImage: isBlocked ? "checkmark.shield.fill" : "shield.slash.fill")
+                    Label("Details & Rename", systemImage: "info.circle")
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(isBlocked ? palette.textAccent : .red)
+                        .foregroundStyle(palette.textAccent)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 7)
-                        .background(
-                            (isBlocked ? palette.textAccent : Color.red).opacity(0.11),
-                            in: Capsule()
-                        )
+                        .background(palette.textAccent.opacity(0.11), in: Capsule())
                 }
                 .buttonStyle(.plain)
+
+                if !isThisPhone && device.port.isWifi {
+                    let isBlocked = viewModel.blockedDevices.contains(where: { $0.mac.caseInsensitiveCompare(device.mac) == .orderedSame })
+                    Button {
+                        if isBlocked {
+                            if let blocked = viewModel.blockedDevices.first(where: { $0.mac.caseInsensitiveCompare(device.mac) == .orderedSame }) {
+                                Task { await viewModel.unblockWifiDevice(blocked) }
+                            }
+                        } else {
+                            requestBlock(device)
+                        }
+                    } label: {
+                        Label(isBlocked ? "Unblock Device" : "Block Device",
+                              systemImage: isBlocked ? "checkmark.shield.fill" : "shield.slash.fill")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(isBlocked ? palette.textAccent : .red)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 7)
+                            .background(
+                                (isBlocked ? palette.textAccent : Color.red).opacity(0.11),
+                                in: Capsule()
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -530,7 +544,7 @@ public struct ClientsTabView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Connected Clients")
                         .font(.subheadline.weight(.bold))
-                    Text("\(viewModel.devices.count) DHCP leases · \(filteredOnline.count) active now")
+                    Text("\(viewModel.devices.count) DHCP leases · \(totalOnlineCount) active now")
                         .font(.caption2.monospacedDigit())
                         .linkWaveText(.secondary)
                         .lineLimit(1)
@@ -582,11 +596,15 @@ public struct ClientsTabView: View {
         }
     }
 
+    private var totalOnlineCount: Int {
+        unblockedDeviceRecords.filter(\.isOnline).count
+    }
+
     private var bandDistribution: some View {
         let online = unblockedDeviceRecords.filter(\.isOnline)
         let fiveCount = online.filter { $0.port == .wifi5(ssidIndex: 0) || $0.port.compactLabel == "5G" }.count
         let twoCount = online.filter { $0.port == .wifi24(ssidIndex: 0) || $0.port.compactLabel == "2.4G" }.count
-        let total = max(1, fiveCount + twoCount)
+        let sum = fiveCount + twoCount
 
         return VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 7) {
@@ -604,9 +622,19 @@ public struct ClientsTabView: View {
                     .foregroundStyle(.green)
             }
             GeometryReader { proxy in
-                HStack(spacing: 2) {
-                    Capsule().fill(palette.textAccent).frame(width: proxy.size.width * CGFloat(fiveCount) / CGFloat(total))
-                    Capsule().fill(.green).frame(width: proxy.size.width * CGFloat(twoCount) / CGFloat(total))
+                if sum == 0 {
+                    Capsule().fill(palette.textTertiary.color.opacity(0.25))
+                } else {
+                    let spacing: CGFloat = (fiveCount > 0 && twoCount > 0) ? 2 : 0
+                    let available = max(0, proxy.size.width - spacing)
+                    HStack(spacing: spacing) {
+                        if fiveCount > 0 {
+                            Capsule().fill(palette.textAccent).frame(width: available * CGFloat(fiveCount) / CGFloat(sum))
+                        }
+                        if twoCount > 0 {
+                            Capsule().fill(.green).frame(width: available * CGFloat(twoCount) / CGFloat(sum))
+                        }
+                    }
                 }
             }
             .frame(width: 118, height: 5)
@@ -786,21 +814,26 @@ public struct ClientsTabView: View {
 
     private var clientsEmptyTitle: String {
         if !searchText.isEmpty { return "No Matching Clients" }
+        if viewModel.isLoggedOut { return "Logged Out of Router" }
+        if !viewModel.isConnected {
+            return viewModel.isRefreshing ? "Loading Clients…" : "Waiting for Router…"
+        }
         if selectedFilter == .blocked { return "No blocked devices" }
         if selectedFilter == .online { return "No online devices" }
         if selectedFilter == .offline { return "No offline devices" }
-        if viewModel.isLoggedOut { return "Logged Out of Router" }
-        if viewModel.isConnected { return "No Clients Reported" }
-        return viewModel.isRefreshing ? "Loading Clients…" : "Waiting for Router…"
+        return "No Clients Reported"
     }
 
     private var clientsEmptyMessage: String {
         if !searchText.isEmpty { return "Try searching by name, IP address, MAC, or vendor." }
+        if viewModel.isLoggedOut { return "Tap Reconnect to resume reading the device list." }
+        if !viewModel.isConnected {
+            if let err = viewModel.errorMessage { return err }
+            return "Pull down to refresh once the router responds."
+        }
         if selectedFilter == .blocked { return "Devices you block from Wi-Fi will appear here." }
         if selectedFilter == .online { return "The router currently reports no online devices." }
         if selectedFilter == .offline { return "All reported devices are currently online." }
-        if viewModel.isLoggedOut { return "Tap Reconnect to resume reading the device list." }
-        if let err = viewModel.errorMessage { return err }
         return "Pull down to refresh once the router responds."
     }
 

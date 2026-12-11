@@ -86,7 +86,7 @@ struct LinkWaveLaunchAnimation: View {
             didFinish = true
             onFinished()
         }
-        .allowsHitTesting(false)
+        .contentShape(Rectangle())
         .accessibilityAddTraits(.isModal)
     }
 }

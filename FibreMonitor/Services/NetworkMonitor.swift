@@ -53,15 +53,24 @@ public final class NetworkMonitor: ObservableObject, @unchecked Sendable {
     private init() {
         let monitor = NWPathMonitor()
         let queue = DispatchQueue(label: "com.linkwave.networkmonitor", qos: .utility)
+        let hasInitialLocalWiFi = LocalWiFiAddress.currentIPv4Address() != nil
+        let initialState = NetworkPathState(
+            isConnectedToWiFi: hasInitialLocalWiFi,
+            hasInternetPath: hasInitialLocalWiFi
+        )
         let requestPolicy = NetworkRequestPolicy()
+        requestPolicy.update(initialState)
+        self.pathState = initialState
         self.monitor = monitor
         self.queue = queue
         self.requestPolicy = requestPolicy
 
         monitor.pathUpdateHandler = { [weak self, requestPolicy] path in
+            let wifiHasInternet = path.status == .satisfied && path.usesInterfaceType(.wifi)
+            let hasLocalWiFi = LocalWiFiAddress.currentIPv4Address() != nil
             let state = NetworkPathState(
-                isConnectedToWiFi: path.status == .satisfied && path.usesInterfaceType(.wifi),
-                hasInternetPath: path.status == .satisfied
+                isConnectedToWiFi: wifiHasInternet || hasLocalWiFi,
+                hasInternetPath: wifiHasInternet
             )
             requestPolicy.update(state)
             Task { @MainActor [weak self] in

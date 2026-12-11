@@ -38,7 +38,7 @@ extension EnvironmentValues {
 }
 
 private func linkWaveSolidSurfaceColor(_ palette: ThemePalette, colorScheme: ColorScheme) -> Color {
-    colorScheme == .dark ? palette.backgroundElevated : .white
+    colorScheme == .dark ? palette.backgroundElevated : palette.backgroundSecondary
 }
 
 private func linkWaveSolidBorderColor(colorScheme: ColorScheme) -> Color {
@@ -83,19 +83,15 @@ public struct LinkWaveGlassCard: ViewModifier {
     private func liquidGlass(_ content: some View, shape: RoundedRectangle) -> some View {
         let sheenColors = colorScheme == .dark
             ? [Color.white.opacity(0.08), Color.white.opacity(0.015)]
-            : [Color.white.opacity(0.94), Color.white.opacity(0.82)]
+            : [Color.white.opacity(0.32), Color.clear]
         let rimColors = colorScheme == .dark
             ? [Color.white.opacity(0.18), Color.white.opacity(0.06)]
-            : [Color.white.opacity(0.95), Color.black.opacity(0.11)]
+            : [Color.white.opacity(0.85), Color.black.opacity(0.11)]
 
         return content
             .background {
-                if colorScheme == .dark {
-                    ZStack {
-                        shape.fill(palette.backgroundSecondary.opacity(0.82))
-                        shape.fill(LinearGradient(colors: sheenColors, startPoint: .top, endPoint: .bottom))
-                    }
-                } else {
+                ZStack {
+                    shape.fill(palette.backgroundSecondary.opacity(colorScheme == .dark ? 0.82 : 0.90))
                     shape.fill(LinearGradient(colors: sheenColors, startPoint: .top, endPoint: .bottom))
                 }
             }
@@ -115,7 +111,7 @@ public struct LinkWaveGlassCard: ViewModifier {
                         shape.fill(palette.backgroundSecondary.opacity(0.96))
                         shape.fill(palette.textAccent.opacity(0.025))
                     } else {
-                        shape.fill(Color.white.opacity(0.90))
+                        shape.fill(palette.backgroundSecondary.opacity(0.92))
                     }
                     shape.fill(LinearGradient(
                         colors: [Color.white.opacity(0.04), .clear],
@@ -140,7 +136,7 @@ public struct LinkWaveGlassCard: ViewModifier {
 
     private func cleanSolid(_ content: some View, shape: RoundedRectangle) -> some View {
         content
-            .background(colorScheme == .dark ? palette.backgroundElevated : Color.white, in: shape)
+            .background(linkWaveSolidSurfaceColor(palette, colorScheme: colorScheme), in: shape)
             .overlay(shape.stroke(linkWaveSolidBorderColor(colorScheme: colorScheme), lineWidth: 1))
             .shadow(
                 color: Color.black.opacity(colorScheme == .dark ? 0 : 0.04),
@@ -191,12 +187,7 @@ public struct LiquidGlassBackground: View {
     public var body: some View {
         GeometryReader { geometry in
             ZStack(alignment: .top) {
-                if colorScheme == .light {
-                    Color(red: 0.91, green: 0.933, blue: 0.961)
-                    palette.backgroundPrimary.opacity(0.08)
-                } else {
-                    palette.backgroundPrimary
-                }
+                palette.backgroundPrimary
 
                 AmbientWaveArtView(
                     variant: artVariant,
@@ -233,14 +224,24 @@ public struct LiquidGlassBackground: View {
 
 struct LinkWaveHairlineDivider: View {
     @Environment(\.colorScheme) private var colorScheme
+    var axis: Axis = .horizontal
     var leading: CGFloat = 0
 
     var body: some View {
-        Rectangle()
-            .fill(colorScheme == .dark ? Color.white.opacity(0.10) : Color.black.opacity(0.09))
-            .frame(height: 0.5)
-            .padding(.leading, leading)
-            .accessibilityHidden(true)
+        let color = colorScheme == .dark ? Color.white.opacity(0.10) : Color.black.opacity(0.09)
+        Group {
+            if axis == .vertical {
+                Rectangle()
+                    .fill(color)
+                    .frame(width: 0.5)
+            } else {
+                Rectangle()
+                    .fill(color)
+                    .frame(height: 0.5)
+                    .padding(.leading, leading)
+            }
+        }
+        .accessibilityHidden(true)
     }
 }
 
@@ -552,31 +553,35 @@ private struct LinkWaveTabBarSurfaceModifier: ViewModifier {
     }
 
     private func applyTabBarAppearance() {
-        let appearance = UITabBar.appearance()
-        appearance.tintColor = UIColor(palette.textAccent)
-        appearance.unselectedItemTintColor = UIColor(
+        let tint = UIColor(palette.textAccent)
+        let unselectedTint = UIColor(
             red: colorScheme == .dark ? 0.63 : 0.38,
             green: colorScheme == .dark ? 0.67 : 0.42,
             blue: colorScheme == .dark ? 0.74 : 0.49,
             alpha: 1
         )
-        appearance.selectionIndicatorImage = selectionIndicatorImage()
+        let appearance = UITabBar.appearance()
+        appearance.tintColor = tint
+        appearance.unselectedItemTintColor = unselectedTint
+        appearance.selectionIndicatorImage = nil
+
+        for scene in UIApplication.shared.connectedScenes {
+            guard let windowScene = scene as? UIWindowScene else { continue }
+            for window in windowScene.windows {
+                Self.updateTabBars(in: window, tint: tint, unselectedTint: unselectedTint)
+            }
+        }
     }
 
-    private func selectionIndicatorImage() -> UIImage {
-        let itemWidth = UIScreen.main.bounds.width / 4
-        let size = CGSize(width: itemWidth, height: 38)
-        let rendererFormat = UIGraphicsImageRendererFormat()
-        rendererFormat.scale = UIScreen.main.scale
-        rendererFormat.opaque = false
-        let image = UIGraphicsImageRenderer(size: size, format: rendererFormat).image { _ in
-            UIColor(palette.textAccent.opacity(0.12)).setFill()
-            UIBezierPath(
-                roundedRect: CGRect(x: 12, y: 2, width: max(0, itemWidth - 24), height: 34),
-                cornerRadius: 17
-            ).fill()
+    private static func updateTabBars(in view: UIView, tint: UIColor, unselectedTint: UIColor) {
+        if let tabBar = view as? UITabBar {
+            tabBar.tintColor = tint
+            tabBar.unselectedItemTintColor = unselectedTint
+            tabBar.selectionIndicatorImage = nil
         }
-        return image.withRenderingMode(.alwaysOriginal)
+        for subview in view.subviews {
+            updateTabBars(in: subview, tint: tint, unselectedTint: unselectedTint)
+        }
     }
 }
 

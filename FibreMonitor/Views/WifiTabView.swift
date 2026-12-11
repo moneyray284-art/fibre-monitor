@@ -37,12 +37,16 @@ public struct WifiTabView: View {
                         }
 
                         if let status = viewModel.wifiMutationStatus {
+                            let isSuccess = status == "Wi-Fi settings applied."
                             HStack(spacing: 9) {
                                 if status.hasPrefix("Applying") {
                                     ProgressView().controlSize(.small)
-                                } else {
+                                } else if isSuccess {
                                     Image(systemName: "checkmark.circle.fill")
                                         .foregroundStyle(palette.textAccent)
+                                } else {
+                                    Image(systemName: "exclamationmark.triangle.fill")
+                                        .foregroundStyle(.orange)
                                 }
                                 Text(status)
                                     .font(.caption)
@@ -126,7 +130,7 @@ public struct WifiTabView: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Wi-Fi Networks")
                         .font(.headline.weight(.bold))
-                    Text("\(activeRadioCount)/2 radios active · \(broadcastingSSIDCount)/\(viewModel.wifi.networks.count) SSIDs broadcasting")
+                    Text("\(activeRadioCount)/\(max(1, viewModel.wifi.radios.count)) radios active · \(broadcastingSSIDCount)/\(viewModel.wifi.networks.count) SSIDs broadcasting")
                         .font(.caption2.monospacedDigit())
                         .linkWaveText(.secondary)
                         .lineLimit(1)
@@ -150,7 +154,6 @@ public struct WifiTabView: View {
                         endRadius: 135
                     )
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
             }
 
             GeometryReader { geometry in
@@ -185,6 +188,7 @@ public struct WifiTabView: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 11)
         }
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
         .linkWaveGlassCard(padding: 0)
     }
 
@@ -477,6 +481,9 @@ private struct WifiNetworkRow: View {
         }
         .padding(.vertical, 10)
         .onChange(of: network.enabled) { _ in optimisticEnabled = nil }
+        .onChange(of: isEditDisabled) { disabled in
+            if !disabled { optimisticEnabled = nil }
+        }
         .onChange(of: network.name) { value in
             if !isEditingName { editedName = value }
         }
@@ -602,11 +609,9 @@ private struct WifiQrSheet: View {
                     .resizable()
                     .scaledToFit()
                     .frame(maxWidth: 220, maxHeight: 220)
-                    .padding(14)
-                    .background(Color.white, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                     .accessibilityLabel("Wi-Fi join QR code for \(cfg.ssid)")
                     .frame(maxWidth: .infinity)
-                    .padding(14)
+                    .padding(18)
                     .background(
                         colorScheme == .dark ? Color.white.opacity(0.96) : Color.white,
                         in: RoundedRectangle(cornerRadius: 20, style: .continuous)
@@ -631,10 +636,9 @@ private struct WifiQrSheet: View {
                 } label: {
                     Label(copiedNetworkName ? "Network Name Copied" : "Copy Network Name",
                           systemImage: copiedNetworkName ? "checkmark.circle.fill" : "doc.on.doc")
-                        .foregroundStyle(copiedNetworkName ? Color.green : palette.textAccent)
                         .frame(maxWidth: .infinity)
                 }
-                .liquidGlassActionButton(tint: palette.textAccent)
+                .liquidGlassActionButton(tint: copiedNetworkName ? .green : palette.textAccent)
 
                 let shareImage = Image(uiImage: uiImage)
                 ShareLink(

@@ -37,16 +37,21 @@ public final class ProfileAvatarStore: ObservableObject {
         return try? Data(contentsOf: url)
     }
 
-    /// Normalizes orientation, center-crops with aspect fill, and saves the 512×512 JPEG immediately.
-    /// Returns the same fitted bytes for the profile sheet's preview.
-    @discardableResult
-    public func saveSelectedImageData(_ sourceData: Data, for profileID: UUID?) throws -> Data {
+    /// Normalizes orientation and center-crops with aspect fill into a 512×512 JPEG without writing to disk.
+    public func prepareSelectedImageData(_ sourceData: Data) throws -> Data {
         guard let source = UIImage(data: sourceData),
               let normalized = Self.normalizedImage(source),
               let fittedJPEG = Self.aspectFillJPEG(normalized) else {
             throw ProfileAvatarStoreError.couldNotEncodeImage
         }
+        return fittedJPEG
+    }
 
+    /// Normalizes orientation, center-crops with aspect fill, and saves the 512×512 JPEG immediately.
+    /// Returns the same fitted bytes for the profile sheet's preview.
+    @discardableResult
+    public func saveSelectedImageData(_ sourceData: Data, for profileID: UUID?) throws -> Data {
+        let fittedJPEG = try prepareSelectedImageData(sourceData)
         try saveJPEGData(fittedJPEG, for: profileID)
         return fittedJPEG
     }

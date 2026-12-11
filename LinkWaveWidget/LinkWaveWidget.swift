@@ -78,41 +78,84 @@ private struct UsageWidgetView: View {
     @ViewBuilder
     private func updatedLabel(_ date: Date) -> some View {
         if date > .distantPast {
-            Text(date, style: .relative).font(.caption2).foregroundStyle(.secondary)
+            Text(date, style: .relative)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
         } else {
-            Text("—").font(.caption2).foregroundStyle(.secondary)
+            Text("—")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
         }
     }
 
     private func small(_ s: RouterSnapshot) -> some View {
         let today = todayUsage(s)
         return VStack(alignment: .leading, spacing: 6) {
-            HStack { Text(s.routerName ?? "LinkWave").font(.headline).lineLimit(1); Spacer(); rxBadge(s) }
+            HStack(spacing: 6) {
+                Text(s.routerName ?? "LinkWave")
+                    .font(.headline)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                Spacer(minLength: 4)
+                rxBadge(s)
+            }
             Spacer(minLength: 0)
             Text("TODAY").font(.caption2).foregroundStyle(.secondary)
-            Text(today.total.formatted(.byteCount(style: .file))).font(.system(size: 26, weight: .bold, design: .rounded)).minimumScaleFactor(0.7).lineLimit(1)
-            HStack { Text("↓ " + today.down.formatted(.byteCount(style: .file))); Spacer(); Text("↑ " + today.up.formatted(.byteCount(style: .file))) }.font(.caption2)
+            Text(today.total.formatted(.byteCount(style: .file)))
+                .font(.system(size: 26, weight: .bold, design: .rounded))
+                .minimumScaleFactor(0.65)
+                .lineLimit(1)
+            HStack(spacing: 4) {
+                Text("↓ " + today.down.formatted(.byteCount(style: .file)))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.68)
+                Spacer(minLength: 2)
+                Text("↑ " + today.up.formatted(.byteCount(style: .file)))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.68)
+            }
+            .font(.caption2)
             updatedLabel(s.updatedAt)
         }
     }
 
     private func medium(_ s: RouterSnapshot) -> some View {
         let today = todayUsage(s)
-        return HStack(spacing: 16) {
+        return HStack(spacing: 14) {
             VStack(alignment: .leading, spacing: 6) {
                 Text(s.routerName ?? "LinkWave").font(.headline).lineLimit(1)
-                Text("Today's usage").foregroundStyle(.secondary)
-                Text(today.total.formatted(.byteCount(style: .file))).font(.system(size: 24, weight: .bold, design: .rounded)).minimumScaleFactor(0.7).lineLimit(1)
-                Text("↓ " + today.down.formatted(.byteCount(style: .file)) + "   ↑ " + today.up.formatted(.byteCount(style: .file))).font(.caption2)
+                Text("Today's usage").foregroundStyle(.secondary).lineLimit(1)
+                Text(today.total.formatted(.byteCount(style: .file)))
+                    .font(.system(size: 24, weight: .bold, design: .rounded))
+                    .minimumScaleFactor(0.65)
+                    .lineLimit(1)
+                Text("↓ " + today.down.formatted(.byteCount(style: .file)) + "  ↑ " + today.up.formatted(.byteCount(style: .file)))
+                    .font(.caption2)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.68)
                 updatedLabel(s.updatedAt)
             }
-            Spacer()
+            .frame(maxWidth: .infinity, alignment: .leading)
+
             VStack(alignment: .leading, spacing: 9) {
                 rxBadge(s)
                 Label("\(s.onlineClientCount) devices online", systemImage: "person.2")
-                if let up = s.pppoeUptimeSeconds { Label("WAN " + uptime(up), systemImage: "network") }
-                if let model = s.routerModel ?? s.routerHost { Text(model).lineLimit(1).foregroundStyle(.secondary) }
-            }.font(.caption)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                if let up = s.pppoeUptimeSeconds {
+                    Label("WAN " + uptime(up), systemImage: "network")
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
+                if let model = s.routerModel ?? s.routerHost {
+                    Text(model).lineLimit(1).foregroundStyle(.secondary)
+                }
+            }
+            .font(.caption)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
@@ -122,11 +165,18 @@ private struct UsageWidgetView: View {
         let monthTotal = sameMonth ? s.monthTotalBytes : 0
         let dailyAvg = sameMonth ? s.dailyAverageBytes : nil
         return VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                VStack(alignment: .leading) { Text(s.routerName ?? "LinkWave").font(.headline); Text(s.routerModel ?? s.routerHost ?? "Router").font(.caption).foregroundStyle(.secondary) }
-                Spacer()
-                Label("\(s.onlineClientCount)", systemImage: "person.2").font(.caption)
-                updatedLabel(s.updatedAt)
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(s.routerName ?? "LinkWave").font(.headline).lineLimit(1)
+                    Text(s.routerModel ?? s.routerHost ?? "Router").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                VStack(alignment: .trailing, spacing: 2) {
+                    Label("\(s.onlineClientCount)", systemImage: "person.2")
+                        .font(.caption)
+                        .fixedSize()
+                    updatedLabel(s.updatedAt)
+                }
             }
             Divider()
             HStack {
@@ -134,7 +184,16 @@ private struct UsageWidgetView: View {
                 usageCard("This month", bytes: monthTotal, detail: dailyAvg.map { "Avg " + $0.formatted(.byteCount(style: .file)) + "/day" } ?? "Usage")
             }
             Divider()
-            HStack { rxBadge(s); Spacer(); if let up = s.pppoeUptimeSeconds { Label("WAN " + uptime(up), systemImage: "network").font(.caption) } }
+            HStack {
+                rxBadge(s)
+                Spacer()
+                if let up = s.pppoeUptimeSeconds {
+                    Label("WAN " + uptime(up), systemImage: "network")
+                        .font(.caption)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
+            }
         }
     }
     private func usageCard(_ title: String, bytes: UInt64, detail: String) -> some View {
@@ -145,6 +204,7 @@ private struct UsageWidgetView: View {
             Circle().fill(signalColor(s.rxPowerDbm)).frame(width: 7, height: 7)
             Text(s.rxPowerDbm.map { String(format: "%.1f dBm", $0) } ?? "Rx —").lineLimit(1)
         }
+        .fixedSize()
     }
     private func signalColor(_ rx: Double?) -> Color {
         guard let rx else { return .gray }
