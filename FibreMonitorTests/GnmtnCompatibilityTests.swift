@@ -43,7 +43,33 @@ final class GnmtnCompatibilityTests: XCTestCase {
         let second = try await client.pollTraffic(now: start.addingTimeInterval(2))
         XCTAssertEqual(second.downloadMbps, 10, accuracy: 0.0001)
         XCTAssertEqual(second.uploadMbps, 1, accuracy: 0.0001)
+        XCTAssertEqual(second.cumulativeCounterSource, .wan32)
         XCTAssertFalse(t.paths().contains("/html/bbsp/common/get_wan_list_ipwanstat.asp"))
+    }
+
+    func testGnmtnPrefers64BitGponOpticCountersWhenAvailable() async throws {
+        let t = router()
+        t.on("/html/bbsp/common/get_wan_list_pppwanstat.asp",
+             Fixtures.gnmtnPppWanStat(sent: "3719958497", received: "3937325306"))
+        t.on("/html/amp/opticinfo/opticinfo.asp",
+             Fixtures.gnmtnOpticInfo(sent: "8014968164", received: "218688461836"),
+             Fixtures.gnmtnOpticInfo(sent: "8015218164", received: "218690961836"))
+
+        let client = HuaweiOntClient(credentials: creds, transport: t)
+        let start = Date()
+        let first = try await client.pollTraffic(now: start)
+        XCTAssertEqual(first.cumulativeDownloadBytes, 218_688_461_836)
+        XCTAssertEqual(first.cumulativeUploadBytes, 8_014_968_164)
+        XCTAssertEqual(first.cumulativeCounterSource, .gponOptic64)
+
+        let second = try await client.pollTraffic(now: start.addingTimeInterval(2))
+        XCTAssertEqual(second.cumulativeDownloadBytes, 218_690_961_836)
+        XCTAssertEqual(second.cumulativeUploadBytes, 8_015_218_164)
+        XCTAssertEqual(second.cumulativeCounterSource, .gponOptic64)
+        XCTAssertEqual(second.downloadMbps, 10, accuracy: 0.0001)
+        XCTAssertEqual(second.uploadMbps, 1, accuracy: 0.0001)
+        XCTAssertEqual(t.paths().filter { $0 == "/html/bbsp/common/get_wan_list_pppwanstat.asp" }.count, 1)
+        XCTAssertEqual(t.paths().filter { $0 == "/html/amp/opticinfo/opticinfo.asp" }.count, 2)
     }
 
     func testGnmtnSmartDiagnoseAndGracefulMissingOpticTxRx() async throws {

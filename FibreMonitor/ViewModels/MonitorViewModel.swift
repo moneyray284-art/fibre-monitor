@@ -555,7 +555,12 @@ public final class MonitorViewModel: ObservableObject {
         if let profileId {
             if let downloaded = sample.cumulativeDownloadBytes,
                let uploaded = sample.cumulativeUploadBytes {
-                settings.recordTrafficCounters(download: downloaded, upload: uploaded, for: profileId)
+                settings.recordTrafficCounters(
+                    download: downloaded,
+                    upload: uploaded,
+                    source: sample.cumulativeCounterSource,
+                    for: profileId
+                )
             }
         }
     }

@@ -336,6 +336,7 @@ public final class SettingsStore: ObservableObject {
 
         var lastDownloadCounter: UInt64?
         var lastUploadCounter: UInt64?
+        var lastCounterSource: TrafficCounterSource?
         var totalDownloadBytes: UInt64 = 0
         var totalUploadBytes: UInt64 = 0
         var days: [String: Day] = [:]
@@ -352,7 +353,7 @@ public final class SettingsStore: ObservableObject {
         init() { }
 
         private enum CodingKeys: String, CodingKey {
-            case lastDownloadCounter, lastUploadCounter, totalDownloadBytes, totalUploadBytes, days
+            case lastDownloadCounter, lastUploadCounter, lastCounterSource, totalDownloadBytes, totalUploadBytes, days
             case chartStartDayKey, lastCounterSampleAt, lastSuccessfulSyncAt, observedDayKeys
             case incompleteDayKeys, partialTrackingVersion, lastConnectionObservationAt, connectionInterruptions
         }
@@ -361,6 +362,7 @@ public final class SettingsStore: ObservableObject {
             let values = try decoder.container(keyedBy: CodingKeys.self)
             lastDownloadCounter = try? values.decodeIfPresent(UInt64.self, forKey: .lastDownloadCounter)
             lastUploadCounter = try? values.decodeIfPresent(UInt64.self, forKey: .lastUploadCounter)
+            lastCounterSource = try? values.decodeIfPresent(TrafficCounterSource.self, forKey: .lastCounterSource)
             totalDownloadBytes = (try? values.decodeIfPresent(UInt64.self, forKey: .totalDownloadBytes)) ?? 0
             totalUploadBytes = (try? values.decodeIfPresent(UInt64.self, forKey: .totalUploadBytes)) ?? 0
             days = (try? values.decodeIfPresent([String: Day].self, forKey: .days)) ?? [:]
@@ -784,9 +786,15 @@ public final class SettingsStore: ObservableObject {
         refreshDataUsageSummary()
     }
 
-    /// Records cumulative WAN counters. Counter deltas can catch up after a pause, but a gap of
+    /// Records cumulative WAN/GPON counters. Counter deltas can catch up after a pause, but a gap of
     /// more than 48 hours cannot be split accurately across the affected days.
-    public func recordTrafficCounters(download: UInt64, upload: UInt64, for profileId: UUID, at date: Date = Date()) {
+    public func recordTrafficCounters(
+        download: UInt64,
+        upload: UInt64,
+        source: TrafficCounterSource? = nil,
+        for profileId: UUID,
+        at date: Date = Date()
+    ) {
         let key = profileId.uuidString
         var usage = usageByProfile[key] ?? ProfileUsage()
         var observedDays = Set(usage.observedDayKeys ?? Array(usage.days.keys))
@@ -819,6 +827,7 @@ public final class SettingsStore: ObservableObject {
               let previousUpload = usage.lastUploadCounter else {
             usage.lastDownloadCounter = download
             usage.lastUploadCounter = upload
+            usage.lastCounterSource = source
             // The initial counter read is only a baseline; it does not reveal earlier traffic today.
             incompleteDays.insert(dayKey)
             usage.observedDayKeys = observedDays.sorted()
@@ -829,14 +838,45 @@ public final class SettingsStore: ObservableObject {
             return
         }
 
-        let downloadDelta = Self.usageCounterDelta(previous: previousDownload, current: download)
-        let uploadDelta = Self.usageCounterDelta(previous: previousUpload, current: upload)
-        if Self.counterDidReset(previous: previousDownload, current: download)
-            || Self.counterDidReset(previous: previousUpload, current: upload) {
+        let counterSourceChanged: Bool
+        if let source {
+            if let previousSource = usage.lastCounterSource {
+                counterSourceChanged = previousSource != source
+            } else {
+                // Legacy saved counters came from the WAN PPP/IP endpoint. Switching to
+                // `gponOptic64` changes counter spaces (32-bit mod 2^32 -> 64-bit cumulative),
+                // so re-baseline cleanly without adding a bogus jump to today's usage.
+                counterSourceChanged = source == .gponOptic64
+            }
+        } else {
+            counterSourceChanged = false
+        }
+
+        if counterSourceChanged {
+            usage.lastDownloadCounter = download
+            usage.lastUploadCounter = upload
+            usage.lastCounterSource = source
+            usage.observedDayKeys = observedDays.sorted()
+            usage.incompleteDayKeys = incompleteDays.sorted()
+            usage.partialTrackingVersion = 2
+            usageByProfile[key] = usage
+            saveUsage()
+            refreshDataUsageSummary()
+            return
+        }
+
+        let allow32BitWrap = (source == nil || source == .wan32)
+        let downloadDelta = Self.usageCounterDelta(previous: previousDownload, current: download, allow32BitWrap: allow32BitWrap)
+        let uploadDelta = Self.usageCounterDelta(previous: previousUpload, current: upload, allow32BitWrap: allow32BitWrap)
+        if Self.counterDidReset(previous: previousDownload, current: download, allow32BitWrap: allow32BitWrap)
+            || Self.counterDidReset(previous: previousUpload, current: upload, allow32BitWrap: allow32BitWrap) {
             incompleteDays.insert(dayKey)
         }
         usage.lastDownloadCounter = download
         usage.lastUploadCounter = upload
+        if let source {
+            usage.lastCounterSource = source
+        }
         let totalDown = usage.totalDownloadBytes.addingReportingOverflow(downloadDelta)
         let totalUp = usage.totalUploadBytes.addingReportingOverflow(uploadDelta)
         usage.totalDownloadBytes = totalDown.overflow ? UInt64.max : totalDown.partialValue
@@ -1080,19 +1120,19 @@ public final class SettingsStore: ObservableObject {
         }
     }
 
-    private static func usageCounterDelta(previous: UInt64, current: UInt64) -> UInt64 {
+    private static func usageCounterDelta(previous: UInt64, current: UInt64, allow32BitWrap: Bool) -> UInt64 {
         if current >= previous { return current - previous }
-        if previous <= UInt64(UInt32.max), previous > UInt64(UInt32.max) / 2 {
+        if allow32BitWrap, previous <= UInt64(UInt32.max), previous > UInt64(UInt32.max) / 2 {
             return (UInt64(UInt32.max) + 1 - previous) + current
         }
-        // The WAN session likely reset. Count bytes since the reset and resume from this value.
+        // The WAN/GPON session likely reset. Count bytes since the reset and resume from this value.
         return current
     }
 
-    private static func counterDidReset(previous: UInt64, current: UInt64) -> Bool {
+    private static func counterDidReset(previous: UInt64, current: UInt64, allow32BitWrap: Bool) -> Bool {
         guard current < previous else { return false }
         // Preserve the existing 32-bit wrap handling; only other backwards moves are resets.
-        if previous <= UInt64(UInt32.max), previous > UInt64(UInt32.max) / 2 {
+        if allow32BitWrap, previous <= UInt64(UInt32.max), previous > UInt64(UInt32.max) / 2 {
             return false
         }
         return true

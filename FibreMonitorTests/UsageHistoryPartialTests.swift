@@ -245,6 +245,67 @@ final class UsageHistoryPartialTests: XCTestCase {
     }
 
     @MainActor
+    func testMigratingFromLegacy32BitTo64BitGponRebaselinesWithoutFakeSpikeAndTracksLargeMovie() {
+        let (defaults, suite, settings, profile) = makeStore()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let now = Date()
+        // Legacy 32-bit baseline + 500 MB downloaded today.
+        settings.recordTrafficCounters(download: 3_400_000_000, upload: 1_000_000_000, for: profile.id, at: now.addingTimeInterval(-3600))
+        settings.recordTrafficCounters(download: 3_900_000_000, upload: 1_050_000_000, for: profile.id, at: now.addingTimeInterval(-1800))
+        XCTAssertEqual(settings.dataUsageSummary.todayDownloadBytes, 500_000_000)
+        XCTAssertEqual(settings.dataUsageSummary.todayUploadBytes, 50_000_000)
+
+        // Upgrade to 64-bit GPON counter (218.7 GB cumulative): must re-baseline cleanly without spiking today.
+        settings.recordTrafficCounters(
+            download: 218_700_000_000,
+            upload: 8_000_000_000,
+            source: .gponOptic64,
+            for: profile.id,
+            at: now.addingTimeInterval(-600)
+        )
+        XCTAssertEqual(settings.dataUsageSummary.todayDownloadBytes, 500_000_000)
+        XCTAssertEqual(settings.dataUsageSummary.todayUploadBytes, 50_000_000)
+
+        // Watch a 10 GB movie without opening the app in between (> 2x 32-bit wrap).
+        settings.recordTrafficCounters(
+            download: 228_700_000_000,
+            upload: 8_200_000_000,
+            source: .gponOptic64,
+            for: profile.id,
+            at: now
+        )
+        XCTAssertEqual(settings.dataUsageSummary.todayDownloadBytes, 10_500_000_000)
+        XCTAssertEqual(settings.dataUsageSummary.todayUploadBytes, 250_000_000)
+    }
+
+    @MainActor
+    func test64BitCounterBackwardsMoveTreatsAsResetNot32BitWrap() {
+        let (defaults, suite, settings, profile) = makeStore()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let now = Date()
+        // Previous value happens to sit in the upper half of UInt32 (3.5 GB), then router reboots to 100 MB.
+        settings.recordTrafficCounters(
+            download: 3_500_000_000,
+            upload: 500_000_000,
+            source: .gponOptic64,
+            for: profile.id,
+            at: now.addingTimeInterval(-600)
+        )
+        settings.recordTrafficCounters(
+            download: 100_000_000,
+            upload: 10_000_000,
+            source: .gponOptic64,
+            for: profile.id,
+            at: now
+        )
+        // Must count only the 100 MB after reboot, not add a bogus 32-bit wrap (~894 MB).
+        XCTAssertEqual(settings.dataUsageSummary.todayDownloadBytes, 100_000_000)
+        XCTAssertEqual(settings.dataUsageSummary.todayUploadBytes, 10_000_000)
+    }
+
+    @MainActor
     private func makeStore() -> (UserDefaults, String, SettingsStore, RouterProfile) {
         let suite = "dev.mattdev0.fibremonitor.usage-tests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!

@@ -23,6 +23,36 @@ final class LinkWaveAppDelegate: NSObject, UIApplicationDelegate {
     }
 }
 
+enum UsageSyncOutcome: Equatable, Sendable {
+    case synced(todayTotalBytes: UInt64)
+    case notOnWiFi
+    case notConfigured
+    case failed
+
+    var backgroundTaskSucceeded: Bool {
+        switch self {
+        case .synced, .notOnWiFi:
+            return true
+        case .notConfigured, .failed:
+            return false
+        }
+    }
+
+    var dialogText: String {
+        switch self {
+        case .synced(let totalBytes):
+            let formatted = ByteCountFormatter.string(fromByteCount: Int64(min(totalBytes, UInt64(Int64.max))), countStyle: .decimal)
+            return "Synced router usage. Today: \(formatted)."
+        case .notOnWiFi:
+            return "Skipped router sync because iPhone is not on Wi-Fi."
+        case .notConfigured:
+            return "Configure a Huawei ONT router in LinkWave first."
+        case .failed:
+            return "Could not reach your router to sync usage."
+        }
+    }
+}
+
 @MainActor
 enum LinkWaveBackgroundRefresh {
     static func scheduleNext() {
@@ -39,8 +69,8 @@ enum LinkWaveBackgroundRefresh {
         scheduleNext()
         let completion = BackgroundTaskCompletion(task: task)
         let work = Task { @MainActor in
-            let success = await snapshotUsage()
-            completion.finish(success: success)
+            let outcome = await syncUsageSnapshot()
+            completion.finish(success: outcome.backgroundTaskSucceeded)
         }
         task.expirationHandler = {
             work.cancel()
@@ -48,15 +78,15 @@ enum LinkWaveBackgroundRefresh {
         }
     }
 
-    private static func snapshotUsage() async -> Bool {
+    static func syncUsageSnapshot() async -> UsageSyncOutcome {
         let settings = SettingsStore.shared
         guard let profile = settings.activeProfile,
               profile.resolvedRouterType == .huaweiONT,
-              settings.isConfigured else { return false }
+              settings.isConfigured else { return .notConfigured }
 
         // Skip router polling immediately when off Wi-Fi so background tasks finish
         // cleanly instead of waiting for local-network timeouts.
-        guard LocalWiFiAddress.currentIPv4Address() != nil else { return true }
+        guard LocalWiFiAddress.currentIPv4Address() != nil else { return .notOnWiFi }
 
         let provider = RouterProviderFactory.make(
             profile: profile,
@@ -69,10 +99,16 @@ enum LinkWaveBackgroundRefresh {
             guard let download = traffic.cumulativeDownloadBytes,
                   let upload = traffic.cumulativeUploadBytes else {
                 await provider.logout()
-                return false
+                return .failed
             }
             let sampledAt = Date()
-            settings.recordTrafficCounters(download: download, upload: upload, for: profile.id, at: sampledAt)
+            settings.recordTrafficCounters(
+                download: download,
+                upload: upload,
+                source: traffic.cumulativeCounterSource,
+                for: profile.id,
+                at: sampledAt
+            )
             settings.recordSuccessfulSync(for: profile.id, at: sampledAt)
             RouterSnapshotCache.updateUsage(
                 summary: settings.dataUsageSummary,
@@ -80,11 +116,14 @@ enum LinkWaveBackgroundRefresh {
                 routerHost: profile.host,
                 at: sampledAt
             )
+            let summary = settings.dataUsageSummary
+            let todaySum = summary.todayDownloadBytes.addingReportingOverflow(summary.todayUploadBytes)
+            let todayTotal = todaySum.overflow ? UInt64.max : todaySum.partialValue
             await provider.logout()
-            return true
+            return .synced(todayTotalBytes: todayTotal)
         } catch {
             await provider.logout()
-            return false
+            return .failed
         }
     }
 }

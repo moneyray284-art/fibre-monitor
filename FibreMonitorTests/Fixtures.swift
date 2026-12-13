@@ -142,6 +142,19 @@ extension Fixtures {
         """
     }
 
+    static func gnmtnOpticInfo(sent: String, received: String) -> String {
+        """
+        <!DOCTYPE html><html><head><script>
+        function stStats(domain,ErrorsSent,ErrorsReceived,DiscardPacketsReceived,BytesSent,BytesReceived,PacketsSent,PacketsReceived) {
+            this.domain = domain;
+            this.BytesSent = BytesSent;
+            this.BytesReceived = BytesReceived;
+        }
+        var Stats = new Array(new stStats("InternetGatewayDevice.WANDevice.1.X_GponInterafceConfig.Stats","0","0","0","\(sent)","\(received)","30204746","154557214"),null);
+        </script></head><body></body></html>
+        """
+    }
+
     static let gnmtnIpWanStatEmpty = """
     function() {
       return new Array(null);

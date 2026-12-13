@@ -6,15 +6,23 @@ public struct ThroughputSample: Equatable, Sendable {
     public var time: Date
 }
 
+public enum TrafficCounterSource: String, Codable, Equatable, Sendable {
+    case wan32 = "wan_32"
+    case wan64 = "wan_64"
+    case gponOptic64 = "gpon_optic_64"
+}
+
 public struct TrafficState: Equatable, Sendable {
     public var downloadMbps: Double = 0
     public var uploadMbps: Double = 0
     public var peakDownloadMbps: Double = 0
     public var peakUploadMbps: Double = 0
     public var history: [ThroughputSample] = []
-    /// Cumulative counters from the active WAN interface, used for persisted usage totals.
+    /// Cumulative counters from the active WAN/GPON interface, used for persisted usage totals.
     public var cumulativeDownloadBytes: UInt64?
     public var cumulativeUploadBytes: UInt64?
+    /// Identifies which router counter produced the cumulative totals above.
+    public var cumulativeCounterSource: TrafficCounterSource?
 }
 
 public struct DataUsageSummary: Equatable, Sendable {

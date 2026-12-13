@@ -30,7 +30,8 @@ public actor HuaweiOntClient {
     private var loggedIn = false
     public private(set) var detectedIdentity: RouterIdentity?
 
-    private var lastCounters: (rx: UInt64, tx: UInt64, time: Date)?
+    private var lastCounters: (rx: UInt64, tx: UInt64, source: TrafficCounterSource, time: Date)?
+    private var opticStatsAvailable: Bool?
     private var consecutiveZeroDownloadSamples = 0
     private var consecutiveZeroUploadSamples = 0
     private var traffic = TrafficState()
@@ -57,6 +58,7 @@ public actor HuaweiOntClient {
         await authCoordinator.updateCredentials(new)
         await transport.resetSession(host: new.host)
         resetTrafficCounterBaseline()
+        opticStatsAvailable = nil
         traffic = TrafficState()
         wanDomain = nil
         ssidBands = [:]
@@ -70,6 +72,7 @@ public actor HuaweiOntClient {
         loggedIn = false
         await authCoordinator.updateCredentials(new)
         resetTrafficCounterBaseline()
+        opticStatsAvailable = nil
         traffic = TrafficState()
         wanDomain = nil
         ssidBands = [:]
@@ -103,6 +106,7 @@ public actor HuaweiOntClient {
         await authCoordinator.beginSessionClose()
         loggedIn = false
         resetTrafficCounterBaseline()
+        opticStatsAvailable = nil
         wanDomain = nil
         ssidBands = [:]
         detectedIdentity = nil
@@ -236,8 +240,22 @@ public actor HuaweiOntClient {
 
     // MARK: Traffic
 
-    /// Polls the WAN byte counters and returns speeds from the change since the last poll.
+    /// Polls the WAN/GPON byte counters and returns speeds from the change since the last poll.
+    /// Prefers 64-bit counters (either WAN High/Low fields or `opticinfo.asp` GPON stats) so large
+    /// transfers between polls do not wrap a 32-bit counter every 4.29 GB.
     public func pollTraffic(now: Date = Date()) async throws -> TrafficState {
+        if opticStatsAvailable == true {
+            if let opticText = try? await fetch(
+                .init(.get, "/html/amp/opticinfo/opticinfo.asp?_=\(Self.cacheBuster())", ajax: false),
+                expect: "stStats"
+            ),
+               let optic = Self.opticCounters(from: opticText) {
+                apply(counters: optic, source: .gponOptic64, at: now)
+                return traffic
+            }
+            opticStatsAvailable = false
+        }
+
         let text = try await fetch(.init(.get, "/html/bbsp/common/get_wan_list_pppwanstat.asp?_=\(Self.cacheBuster())"))
         var stats = HuaweiJs.records(of: "WaninfoStats", in: text, fallbackParams: Self.statsParams)
         if stats.isEmpty {
@@ -245,10 +263,27 @@ public actor HuaweiOntClient {
             let ip = try await fetch(.init(.get, "/html/bbsp/common/get_wan_list_ipwanstat.asp?_=\(Self.cacheBuster())"))
             stats = HuaweiJs.records(of: "WaninfoStats", in: ip, fallbackParams: Self.statsParams)
         }
-        guard let first = stats.first, let counters = Self.counters(from: first) else {
+        guard let first = stats.first, let wanCounters = Self.countersWithPrecision(from: first) else {
             throw OntError.badResponse("traffic counters")
         }
-        apply(counters: counters, at: now)
+
+        if !wanCounters.is64Bit, opticStatsAvailable == nil {
+            if let opticText = try? await sendAuthenticated(
+                .init(.get, "/html/amp/opticinfo/opticinfo.asp?_=\(Self.cacheBuster())", ajax: false, timeoutInterval: 5)
+            ),
+               let optic = Self.opticCounters(from: opticText) {
+                opticStatsAvailable = true
+                apply(counters: optic, source: .gponOptic64, at: now)
+                return traffic
+            }
+            opticStatsAvailable = false
+        }
+
+        apply(
+            counters: (wanCounters.rx, wanCounters.tx),
+            source: wanCounters.is64Bit ? .wan64 : .wan32,
+            at: now
+        )
         return traffic
     }
 
@@ -256,6 +291,9 @@ public actor HuaweiOntClient {
                               "UnicastSent", "UnicastReceived", "MulticastSent", "MulticastReceived",
                               "BroadcastSent", "BroadcastReceived", "BytesSentHigh", "BytesSentLow",
                               "BytesReceivedHigh", "BytesReceivedLow"]
+
+    static let opticStatsParams = ["domain", "ErrorsSent", "ErrorsReceived", "DiscardPacketsReceived",
+                                   "BytesSent", "BytesReceived", "PacketsSent", "PacketsReceived"]
 
     /// Uses the 64-bit high/low pair when the firmware provides it, else the plain counter.
     static func counters(from r: [String: String]) -> (rx: UInt64, tx: UInt64)? {
@@ -268,21 +306,41 @@ public actor HuaweiOntClient {
         return (rx, tx)
     }
 
-    /// Byte delta between polls, allowing for 32-bit counter wrap. Returns nil when the
-    /// counter went backwards for another reason (e.g. the PPPoE session reconnected).
-    static func delta(previous: UInt64, current: UInt64) -> UInt64? {
+    static func countersWithPrecision(from r: [String: String]) -> (rx: UInt64, tx: UInt64, is64Bit: Bool)? {
+        let hasHighLowRx = UInt64(r["BytesReceivedHigh"] ?? "") != nil && UInt64(r["BytesReceivedLow"] ?? "") != nil
+        let hasHighLowTx = UInt64(r["BytesSentHigh"] ?? "") != nil && UInt64(r["BytesSentLow"] ?? "") != nil
+        guard let counters = counters(from: r) else { return nil }
+        return (counters.rx, counters.tx, hasHighLowRx && hasHighLowTx)
+    }
+
+    /// Parses 64-bit GPON interface counters from `/html/amp/opticinfo/opticinfo.asp`.
+    static func opticCounters(from text: String) -> (rx: UInt64, tx: UInt64)? {
+        let records = HuaweiJs.records(of: "stStats", in: text, fallbackParams: Self.opticStatsParams)
+        let preferred = records.first { ($0["domain"] ?? "").localizedCaseInsensitiveContains("Gpon") }
+            ?? records.first { ($0["domain"] ?? "").localizedCaseInsensitiveContains("WANDevice") }
+            ?? records.first
+        guard let record = preferred,
+              let rx = UInt64(record["BytesReceived"] ?? ""),
+              let tx = UInt64(record["BytesSent"] ?? "") else { return nil }
+        return (rx, tx)
+    }
+
+    /// Byte delta between polls, allowing for 32-bit counter wrap when using a 32-bit counter.
+    /// Returns nil when the counter went backwards for another reason (e.g. session reconnect or reboot).
+    static func delta(previous: UInt64, current: UInt64, allow32BitWrap: Bool = true) -> UInt64? {
         if current >= previous { return current - previous }
-        if previous <= UInt64(UInt32.max) && previous > UInt64(UInt32.max) / 2 {
+        if allow32BitWrap && previous <= UInt64(UInt32.max) && previous > UInt64(UInt32.max) / 2 {
             return (UInt64(UInt32.max) + 1 - previous) + current
         }
         return nil
     }
 
-    private func apply(counters: (rx: UInt64, tx: UInt64), at now: Date) {
+    private func apply(counters: (rx: UInt64, tx: UInt64), source: TrafficCounterSource, at now: Date) {
         traffic.cumulativeDownloadBytes = counters.rx
         traffic.cumulativeUploadBytes = counters.tx
-        guard let last = lastCounters else {
-            lastCounters = (counters.rx, counters.tx, now)
+        traffic.cumulativeCounterSource = source
+        guard let last = lastCounters, last.source == source else {
+            lastCounters = (counters.rx, counters.tx, source, now)
             return
         }
         let seconds = now.timeIntervalSince(last.time)
@@ -290,14 +348,15 @@ public actor HuaweiOntClient {
         // the next valid sample include the full elapsed byte delta instead of making
         // refresh timing create a false 0 Kbps reading.
         guard seconds >= 0.8 else { return }
-        guard let dRx = Self.delta(previous: last.rx, current: counters.rx),
-              let dTx = Self.delta(previous: last.tx, current: counters.tx) else {
-            lastCounters = (counters.rx, counters.tx, now)
+        let allowWrap = source == .wan32
+        guard let dRx = Self.delta(previous: last.rx, current: counters.rx, allow32BitWrap: allowWrap),
+              let dTx = Self.delta(previous: last.tx, current: counters.tx, allow32BitWrap: allowWrap) else {
+            lastCounters = (counters.rx, counters.tx, source, now)
             consecutiveZeroDownloadSamples = 0
             consecutiveZeroUploadSamples = 0
             return
         }
-        lastCounters = (counters.rx, counters.tx, now)
+        lastCounters = (counters.rx, counters.tx, source, now)
         let down = Double(dRx) * 8 / seconds / 1_000_000
         let up = Double(dTx) * 8 / seconds / 1_000_000
         // Anything above 10 Gbps is a counter glitch, not traffic.
