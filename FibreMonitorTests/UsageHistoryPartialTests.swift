@@ -306,6 +306,111 @@ final class UsageHistoryPartialTests: XCTestCase {
     }
 
     @MainActor
+    func testTransientWan32ReadingNeverOverwrites64BitBaseline() {
+        let (defaults, suite, settings, profile) = makeStore()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let now = Date()
+        settings.recordTrafficCounters(
+            download: 200_000_000_000,
+            upload: 5_000_000_000,
+            source: .gponOptic64,
+            for: profile.id,
+            at: now.addingTimeInterval(-3600)
+        )
+        // A stray 32-bit reading must be ignored rather than re-baselining and dropping the gap.
+        settings.recordTrafficCounters(
+            download: 1_200_000_000,
+            upload: 300_000_000,
+            source: .wan32,
+            for: profile.id,
+            at: now.addingTimeInterval(-1800)
+        )
+        settings.recordTrafficCounters(
+            download: 215_000_000_000,
+            upload: 5_500_000_000,
+            source: .gponOptic64,
+            for: profile.id,
+            at: now
+        )
+        XCTAssertEqual(settings.dataUsageSummary.todayDownloadBytes, 15_000_000_000)
+        XCTAssertEqual(settings.dataUsageSummary.todayUploadBytes, 500_000_000)
+    }
+
+    @MainActor
+    func testChangingProfileHostRebaselinesCountersWithoutFakeSpike() {
+        let (defaults, suite, settings, profile) = makeStore()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let now = Date()
+        settings.recordTrafficCounters(
+            download: 10_000_000_000,
+            upload: 1_000_000_000,
+            source: .gponOptic64,
+            for: profile.id,
+            at: now.addingTimeInterval(-3600)
+        )
+        settings.recordTrafficCounters(
+            download: 11_000_000_000,
+            upload: 1_100_000_000,
+            source: .gponOptic64,
+            for: profile.id,
+            at: now.addingTimeInterval(-1800)
+        )
+        XCTAssertEqual(settings.dataUsageSummary.todayDownloadBytes, 1_000_000_000)
+
+        var updated = profile
+        updated.host = "192.168.100.1"
+        settings.updateProfile(updated)
+
+        // First poll against the new router must re-baseline cleanly without adding 489 GB.
+        settings.recordTrafficCounters(
+            download: 500_000_000_000,
+            upload: 20_000_000_000,
+            source: .gponOptic64,
+            for: profile.id,
+            at: now.addingTimeInterval(-600)
+        )
+        XCTAssertEqual(settings.dataUsageSummary.todayDownloadBytes, 1_000_000_000)
+
+        // Subsequent poll on the new router counts normally (+2 GB).
+        settings.recordTrafficCounters(
+            download: 502_000_000_000,
+            upload: 20_500_000_000,
+            source: .gponOptic64,
+            for: profile.id,
+            at: now
+        )
+        XCTAssertEqual(settings.dataUsageSummary.todayDownloadBytes, 3_000_000_000)
+        XCTAssertEqual(settings.dataUsageSummary.todayUploadBytes, 600_000_000)
+    }
+
+    @MainActor
+    func testRestoreAndSharedHistoryMergeKeepSinceTrackingTotalsConsistent() {
+        let suite = "dev.mattdev0.fibremonitor.usage-tests.\(UUID().uuidString)"
+        let sharedSuite = "dev.mattdev0.fibremonitor.usage-shared.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        let sharedDefaults = UserDefaults(suiteName: sharedSuite)!
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            sharedDefaults.removePersistentDomain(forName: sharedSuite)
+        }
+
+        let initial = SettingsStore(defaults: defaults, passwordStore: InMemoryPasswordStore(), sharedDefaults: sharedDefaults)
+        let profile = initial.addProfile(RouterProfile.mtnTemplate(), password: "test-password")
+        initial.restoreTodayUsageFromRouterSnapshot(downloadBytes: 4_000_000_000, uploadBytes: 500_000_000, for: profile.id)
+        XCTAssertEqual(initial.dataUsageSummary.totalDownloadBytes, 4_000_000_000)
+        XCTAssertEqual(initial.dataUsageSummary.totalUploadBytes, 500_000_000)
+
+        // Simulate local data_usage_v1 being cleared while shared daily history remains intact.
+        defaults.removeObject(forKey: "data_usage_v1")
+        let restored = SettingsStore(defaults: defaults, passwordStore: InMemoryPasswordStore(), sharedDefaults: sharedDefaults)
+        XCTAssertEqual(restored.dataUsageSummary.todayDownloadBytes, 4_000_000_000)
+        XCTAssertEqual(restored.dataUsageSummary.totalDownloadBytes, 4_000_000_000)
+        XCTAssertEqual(restored.dataUsageSummary.totalUploadBytes, 500_000_000)
+    }
+
+    @MainActor
     private func makeStore() -> (UserDefaults, String, SettingsStore, RouterProfile) {
         let suite = "dev.mattdev0.fibremonitor.usage-tests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!

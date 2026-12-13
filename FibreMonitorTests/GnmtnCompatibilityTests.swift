@@ -72,6 +72,61 @@ final class GnmtnCompatibilityTests: XCTestCase {
         XCTAssertEqual(t.paths().filter { $0 == "/html/amp/opticinfo/opticinfo.asp" }.count, 2)
     }
 
+    func testTransientOpticErrorAfterDiscoveryDoesNotDowngradeTo32Bit() async throws {
+        let t = router()
+        t.on("/html/bbsp/common/get_wan_list_pppwanstat.asp",
+             Fixtures.gnmtnPppWanStat(sent: "3719958497", received: "3937325306"))
+        t.on("/html/amp/opticinfo/opticinfo.asp",
+             Fixtures.gnmtnOpticInfo(sent: "8014968164", received: "218688461836"),
+             Fixtures.gnmtnOpticInfo(sent: "8015218164", received: "218690961836"))
+
+        let client = HuaweiOntClient(credentials: creds, transport: t)
+        let start = Date()
+        let first = try await client.pollTraffic(now: start)
+        XCTAssertEqual(first.cumulativeCounterSource, .gponOptic64)
+
+        // Simulate Control Center pull-down cancellation followed by a transient router timeout.
+        t.failNext("/html/amp/opticinfo/opticinfo.asp", with: CancellationError(), URLError(.timedOut))
+        do {
+            _ = try await client.pollTraffic(now: start.addingTimeInterval(1))
+            XCTFail("Expected cancellation error")
+        } catch is CancellationError {}
+        do {
+            _ = try await client.pollTraffic(now: start.addingTimeInterval(2))
+            XCTFail("Expected timeout error")
+        } catch let error as URLError {
+            XCTAssertEqual(error.code, .timedOut)
+        }
+
+        // Next poll must stay on 64-bit GPON stats and never fall back to 32-bit pppwanstat.
+        let recovered = try await client.pollTraffic(now: start.addingTimeInterval(3))
+        XCTAssertEqual(recovered.cumulativeCounterSource, .gponOptic64)
+        XCTAssertEqual(recovered.cumulativeDownloadBytes, 218_690_961_836)
+        XCTAssertEqual(t.paths().filter { $0 == "/html/bbsp/common/get_wan_list_pppwanstat.asp" }.count, 1)
+    }
+
+    func testTransientOpticErrorOnInitialProbeDoesNotDowngradeTo32Bit() async throws {
+        let t = router()
+        t.on("/html/bbsp/common/get_wan_list_pppwanstat.asp",
+             Fixtures.gnmtnPppWanStat(sent: "3719958497", received: "3937325306"))
+        t.on("/html/amp/opticinfo/opticinfo.asp",
+             Fixtures.gnmtnOpticInfo(sent: "8014968164", received: "218688461836"))
+        t.failNext("/html/amp/opticinfo/opticinfo.asp", with: URLError(.timedOut))
+
+        let client = HuaweiOntClient(credentials: creds, transport: t)
+        let start = Date()
+        do {
+            _ = try await client.pollTraffic(now: start)
+            XCTFail("Expected initial optic timeout to throw instead of downgrading to 32-bit")
+        } catch let error as URLError {
+            XCTAssertEqual(error.code, .timedOut)
+        }
+
+        let second = try await client.pollTraffic(now: start.addingTimeInterval(2))
+        XCTAssertEqual(second.cumulativeCounterSource, .gponOptic64)
+        XCTAssertEqual(second.cumulativeDownloadBytes, 218_688_461_836)
+    }
+
     func testGnmtnSmartDiagnoseAndGracefulMissingOpticTxRx() async throws {
         let parsed = HuaweiOntClient.parseSmartDiagnose(Fixtures.gnmtnSmartDiagnose)
         XCTAssertEqual(parsed.rxPowerDbm, -15.93)

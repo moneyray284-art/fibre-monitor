@@ -286,10 +286,12 @@ private struct SyncStatusCard: View {
             HStack(spacing: 8) {
                 Image(systemName: "checkmark.circle.fill")
                     .foregroundStyle(.green)
-                Text(syncStatus)
-                    .font(.caption.weight(.semibold))
-                    .monospacedDigit()
-                    .lineLimit(1)
+                TimelineView(.periodic(from: .now, by: 30)) { context in
+                    Text(syncStatus(relativeTo: context.date))
+                        .font(.caption.weight(.semibold))
+                        .monospacedDigit()
+                        .lineLimit(1)
+                }
                 Spacer(minLength: 4)
                 Button {
                     showsSyncGapDetails.toggle()
@@ -347,9 +349,9 @@ private struct SyncStatusCard: View {
         }.count
     }
 
-    private var syncStatus: String {
+    private func syncStatus(relativeTo now: Date) -> String {
         guard let syncDate = summary.lastSuccessfulSyncAt else { return "Synced —" }
-        let relativeDate = RelativeDateTimeFormatter().localizedString(for: syncDate, relativeTo: Date())
+        let relativeDate = RelativeDateTimeFormatter().localizedString(for: syncDate, relativeTo: now)
         return "Synced \(relativeDate)"
     }
 }
@@ -705,8 +707,10 @@ private struct UsageAnalyticsHeroCard: View {
     @Binding var selectedMonth: Date
     @Environment(\.linkWaveThemePalette) private var palette
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.scenePhase) private var scenePhase
     @State private var chartData: DailyUsageChartData
     @State private var showsCounterNote = false
+    @State private var lastObservedLocalDay = Calendar.current.startOfDay(for: Date())
 
     init(
         summary: DataUsageSummary,
@@ -804,7 +808,12 @@ private struct UsageAnalyticsHeroCard: View {
         .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
         .linkWaveGlassCard(padding: 0)
         .onAppear {
-            onLocalDayRollover()
+            handleLocalDayRolloverIfNeeded()
+        }
+        .onChange(of: scenePhase) { phase in
+            if phase == .active {
+                handleLocalDayRolloverIfNeeded()
+            }
         }
         .onChange(of: currentMonth) { newMonth in
             selectedMonth = newMonth
@@ -823,9 +832,7 @@ private struct UsageAnalyticsHeroCard: View {
                 } catch {
                     return
                 }
-                onLocalDayRollover()
-                selectedMonth = currentMonth
-                selectedDate = calendar.startOfDay(for: Date())
+                handleLocalDayRolloverIfNeeded()
             }
         }
     }
@@ -970,6 +977,19 @@ private struct UsageAnalyticsHeroCard: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.72)
         }
+    }
+
+    private func handleLocalDayRolloverIfNeeded() {
+        onLocalDayRollover()
+        let today = calendar.startOfDay(for: Date())
+        guard !calendar.isDate(today, inSameDayAs: lastObservedLocalDay) else { return }
+        let wasViewingPreviousToday = calendar.isDate(selectedDate, inSameDayAs: lastObservedLocalDay)
+        lastObservedLocalDay = today
+        if wasViewingPreviousToday {
+            selectedMonth = currentMonth
+            selectedDate = today
+        }
+        rebuildChartData()
     }
 
     private func rebuildChartData() {

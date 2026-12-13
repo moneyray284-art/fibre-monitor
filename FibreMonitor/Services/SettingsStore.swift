@@ -735,6 +735,7 @@ public final class SettingsStore: ObservableObject {
 
     public func updateProfile(_ profile: RouterProfile, password: String? = nil) {
         guard let index = profiles.firstIndex(where: { $0.id == profile.id }) else { return }
+        let previousHost = profiles[index].host.trimmingCharacters(in: .whitespaces).lowercased()
         var updated = profile
         updated.name = Self.cleanName(updated.name, fallbackHost: updated.host)
         let routerName = updated.routerName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -742,6 +743,15 @@ public final class SettingsStore: ObservableObject {
         updated.host = updated.host.trimmingCharacters(in: .whitespaces)
         updated.username = Self.cleanUsername(updated.username)
         profiles[index] = updated
+        if updated.host.lowercased() != previousHost,
+           var usage = usageByProfile[updated.id.uuidString] {
+            // Re-baseline cumulative counters when pointing the profile at a different router host.
+            usage.lastDownloadCounter = nil
+            usage.lastUploadCounter = nil
+            usage.lastCounterSource = nil
+            usageByProfile[updated.id.uuidString] = usage
+            saveUsage()
+        }
         if let password {
             setPassword(password, for: updated.id)
         } else if activeProfileId == updated.id {
@@ -786,6 +796,10 @@ public final class SettingsStore: ObservableObject {
         refreshDataUsageSummary()
     }
 
+    public func lastTrafficSampleDate(for profileId: UUID) -> Date? {
+        usageByProfile[profileId.uuidString]?.lastCounterSampleAt
+    }
+
     /// Records cumulative WAN/GPON counters. Counter deltas can catch up after a pause, but a gap of
     /// more than 48 hours cannot be split accurately across the affected days.
     public func recordTrafficCounters(
@@ -797,6 +811,13 @@ public final class SettingsStore: ObservableObject {
     ) {
         let key = profileId.uuidString
         var usage = usageByProfile[key] ?? ProfileUsage()
+        let effectiveSource = source ?? usage.lastCounterSource
+        if let previousSource = usage.lastCounterSource,
+           previousSource.is64Bit,
+           effectiveSource == .wan32 {
+            // Never let a transient 32-bit fallback overwrite a 64-bit baseline.
+            return
+        }
         var observedDays = Set(usage.observedDayKeys ?? Array(usage.days.keys))
         var incompleteDays = Set(usage.incompleteDayKeys ?? [])
 
@@ -865,7 +886,7 @@ public final class SettingsStore: ObservableObject {
             return
         }
 
-        let allow32BitWrap = (source == nil || source == .wan32)
+        let allow32BitWrap = (effectiveSource == nil || effectiveSource == .wan32)
         let downloadDelta = Self.usageCounterDelta(previous: previousDownload, current: download, allow32BitWrap: allow32BitWrap)
         let uploadDelta = Self.usageCounterDelta(previous: previousUpload, current: upload, allow32BitWrap: allow32BitWrap)
         if Self.counterDidReset(previous: previousDownload, current: download, allow32BitWrap: allow32BitWrap)
@@ -1070,9 +1091,15 @@ public final class SettingsStore: ObservableObject {
         let restoredDownload = max(day.downloadBytes, downloadBytes)
         let restoredUpload = max(day.uploadBytes, uploadBytes)
         guard restoredDownload != day.downloadBytes || restoredUpload != day.uploadBytes else { return }
+        let downloadDelta = restoredDownload - day.downloadBytes
+        let uploadDelta = restoredUpload - day.uploadBytes
         day.downloadBytes = restoredDownload
         day.uploadBytes = restoredUpload
         usage.days[key] = day
+        let totalDown = usage.totalDownloadBytes.addingReportingOverflow(downloadDelta)
+        let totalUp = usage.totalUploadBytes.addingReportingOverflow(uploadDelta)
+        usage.totalDownloadBytes = totalDown.overflow ? UInt64.max : totalDown.partialValue
+        usage.totalUploadBytes = totalUp.overflow ? UInt64.max : totalUp.partialValue
         usageByProfile[profileKey] = usage
         saveUsage()
         refreshDataUsageSummary()
@@ -1113,6 +1140,16 @@ public final class SettingsStore: ObservableObject {
                 day.uploadBytes = max(day.uploadBytes, sharedDay.uploadBytes)
                 usage.days[dayKey] = day
             }
+            let daysDownloadSum = usage.days.values.reduce(UInt64(0)) { sum, day in
+                let result = sum.addingReportingOverflow(day.downloadBytes)
+                return result.overflow ? UInt64.max : result.partialValue
+            }
+            let daysUploadSum = usage.days.values.reduce(UInt64(0)) { sum, day in
+                let result = sum.addingReportingOverflow(day.uploadBytes)
+                return result.overflow ? UInt64.max : result.partialValue
+            }
+            usage.totalDownloadBytes = max(usage.totalDownloadBytes, daysDownloadSum)
+            usage.totalUploadBytes = max(usage.totalUploadBytes, daysUploadSum)
             if usage.chartStartDayKey == nil {
                 usage.chartStartDayKey = sharedProfile.chartStartDayKey
             }

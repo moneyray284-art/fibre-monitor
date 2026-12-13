@@ -88,6 +88,25 @@ enum LinkWaveBackgroundRefresh {
         // cleanly instead of waiting for local-network timeouts.
         guard LocalWiFiAddress.currentIPv4Address() != nil else { return .notOnWiFi }
 
+        // If the app is active in the foreground and live polling just recorded counters,
+        // reuse that reading instead of opening a competing Huawei login session.
+        if UIApplication.shared.applicationState == .active,
+           let lastSample = settings.lastTrafficSampleDate(for: profile.id),
+           Date().timeIntervalSince(lastSample) <= 15 {
+            settings.refreshUsageSummaryForCurrentLocalDay()
+            let now = Date()
+            let summary = settings.dataUsageSummary
+            RouterSnapshotCache.updateUsage(
+                summary: summary,
+                routerProfileID: profile.id.uuidString,
+                routerHost: profile.host,
+                at: now
+            )
+            let todaySum = summary.todayDownloadBytes.addingReportingOverflow(summary.todayUploadBytes)
+            let todayTotal = todaySum.overflow ? UInt64.max : todaySum.partialValue
+            return .synced(todayTotalBytes: todayTotal)
+        }
+
         let provider = RouterProviderFactory.make(
             profile: profile,
             credentials: settings.credentials,

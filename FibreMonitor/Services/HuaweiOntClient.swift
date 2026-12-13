@@ -245,15 +245,15 @@ public actor HuaweiOntClient {
     /// transfers between polls do not wrap a 32-bit counter every 4.29 GB.
     public func pollTraffic(now: Date = Date()) async throws -> TrafficState {
         if opticStatsAvailable == true {
-            if let opticText = try? await fetch(
-                .init(.get, "/html/amp/opticinfo/opticinfo.asp?_=\(Self.cacheBuster())", ajax: false),
+            let opticText = try await fetch(
+                .init(.get, "/html/amp/opticinfo/opticinfo.asp?_=\(Self.cacheBuster())", ajax: false, timeoutInterval: 8),
                 expect: "stStats"
-            ),
-               let optic = Self.opticCounters(from: opticText) {
-                apply(counters: optic, source: .gponOptic64, at: now)
-                return traffic
+            )
+            guard let optic = Self.opticCounters(from: opticText) else {
+                throw OntError.badResponse("traffic counters")
             }
-            opticStatsAvailable = false
+            apply(counters: optic, source: .gponOptic64, at: now)
+            return traffic
         }
 
         let text = try await fetch(.init(.get, "/html/bbsp/common/get_wan_list_pppwanstat.asp?_=\(Self.cacheBuster())"))
@@ -268,15 +268,25 @@ public actor HuaweiOntClient {
         }
 
         if !wanCounters.is64Bit, opticStatsAvailable == nil {
-            if let opticText = try? await sendAuthenticated(
-                .init(.get, "/html/amp/opticinfo/opticinfo.asp?_=\(Self.cacheBuster())", ajax: false, timeoutInterval: 5)
-            ),
-               let optic = Self.opticCounters(from: opticText) {
-                opticStatsAvailable = true
-                apply(counters: optic, source: .gponOptic64, at: now)
-                return traffic
+            do {
+                let opticText = try await sendAuthenticated(
+                    .init(.get, "/html/amp/opticinfo/opticinfo.asp?_=\(Self.cacheBuster())", ajax: false, timeoutInterval: 8)
+                )
+                if let optic = Self.opticCounters(from: opticText) {
+                    opticStatsAvailable = true
+                    apply(counters: optic, source: .gponOptic64, at: now)
+                    return traffic
+                }
+                opticStatsAvailable = false
+            } catch {
+                if Self.isUnsupportedOpticStatsError(error) {
+                    opticStatsAvailable = false
+                } else {
+                    // Transient network, timeout, or cancellation error: keep 64-bit probing
+                    // undecided and rethrow instead of silently downgrading to 32-bit counters.
+                    throw error
+                }
             }
-            opticStatsAvailable = false
         }
 
         apply(
@@ -285,6 +295,11 @@ public actor HuaweiOntClient {
             at: now
         )
         return traffic
+    }
+
+    private static func isUnsupportedOpticStatsError(_ error: Error) -> Bool {
+        guard let urlError = error as? URLError else { return false }
+        return urlError.code == .fileDoesNotExist || urlError.code == .badServerResponse
     }
 
     static let statsParams = ["domain", "BytesSent", "BytesReceived", "PacketsSent", "PacketsReceived",

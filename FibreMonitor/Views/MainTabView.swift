@@ -116,6 +116,7 @@ public struct MainTabView: View {
         .onChange(of: scenePhase) { phase in
             switch phase {
             case .active:
+                settings.refreshUsageSummaryForCurrentLocalDay()
                 beginForegroundMonitoring()
             case .inactive:
                 pauseForegroundMonitoring(logout: false)

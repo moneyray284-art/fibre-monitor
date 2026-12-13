@@ -44,7 +44,11 @@ public final class NetworkMonitor: ObservableObject, @unchecked Sendable {
     public var hasInternetPath: Bool { pathState.hasInternetPath }
 
     /// Thread-safe snapshots for URLSession and actor callers.
-    public var routerRequestsAllowed: Bool { requestPolicy.currentState().isConnectedToWiFi }
+    /// Includes a live `en0` IPv4 fallback so background wakes (e.g. Shortcuts or BGAppRefreshTask)
+    /// are not rejected by a stale pre-suspension `NWPathMonitor` snapshot.
+    public var routerRequestsAllowed: Bool {
+        requestPolicy.currentState().isConnectedToWiFi || LocalWiFiAddress.currentIPv4Address() != nil
+    }
     public var speedTestAllowed: Bool {
         let state = requestPolicy.currentState()
         return state.isConnectedToWiFi && state.hasInternetPath

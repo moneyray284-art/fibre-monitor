@@ -246,6 +246,7 @@ extension Fixtures {
 final class FakeTransport: OntTransport, @unchecked Sendable {
     private let lock = NSLock()
     private var routes: [(String, [String])] = []
+    private var queuedErrors: [String: [Error]] = [:]
     private var failingHosts: Set<String> = []
     private(set) var requests: [OntRequest] = []
     private(set) var recordedRequests: [(host: String, request: OntRequest)] = []
@@ -257,6 +258,12 @@ final class FakeTransport: OntTransport, @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         routes.removeAll { $0.0 == prefix }
         routes.append((prefix, replies))
+    }
+
+    /// Queue one-shot errors to throw for matching path prefixes before normal replies resume.
+    func failNext(_ prefix: String, with errors: Error...) {
+        lock.lock(); defer { lock.unlock() }
+        queuedErrors[prefix, default: []].append(contentsOf: errors)
     }
 
     func fail(host: String) {
@@ -280,6 +287,13 @@ final class FakeTransport: OntTransport, @unchecked Sendable {
         recordedRequests.append((host: host, request: request))
         if failingHosts.contains(host) {
             throw URLError(.cannotConnectToHost)
+        }
+        if let prefix = queuedErrors.keys.first(where: { request.path.hasPrefix($0) }),
+           var errors = queuedErrors[prefix],
+           !errors.isEmpty {
+            let error = errors.removeFirst()
+            if errors.isEmpty { queuedErrors.removeValue(forKey: prefix) } else { queuedErrors[prefix] = errors }
+            throw error
         }
         guard let index = routes.lastIndex(where: { request.path.hasPrefix($0.0) }) else {
             throw URLError(.fileDoesNotExist)

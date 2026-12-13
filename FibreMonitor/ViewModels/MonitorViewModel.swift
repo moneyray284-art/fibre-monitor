@@ -559,8 +559,10 @@ public final class MonitorViewModel: ObservableObject {
                     download: downloaded,
                     upload: uploaded,
                     source: sample.cumulativeCounterSource,
-                    for: profileId
+                    for: profileId,
+                    at: sampledAt
                 )
+                settings.recordSuccessfulSync(for: profileId, at: sampledAt)
             }
         }
     }

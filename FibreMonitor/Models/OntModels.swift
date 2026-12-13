@@ -10,6 +10,13 @@ public enum TrafficCounterSource: String, Codable, Equatable, Sendable {
     case wan32 = "wan_32"
     case wan64 = "wan_64"
     case gponOptic64 = "gpon_optic_64"
+
+    public var is64Bit: Bool {
+        switch self {
+        case .wan64, .gponOptic64: true
+        case .wan32: false
+        }
+    }
 }
 
 public struct TrafficState: Equatable, Sendable {
