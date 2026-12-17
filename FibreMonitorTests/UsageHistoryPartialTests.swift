@@ -245,6 +245,108 @@ final class UsageHistoryPartialTests: XCTestCase {
     }
 
     @MainActor
+    func testResetUsageStatisticsWithFreshBaselineContinuesTrackingOnlyPostResetBytesAndPreservesSyncState() throws {
+        let suite = "dev.mattdev0.fibremonitor.usage-tests.\(UUID().uuidString)"
+        let sharedSuite = "dev.mattdev0.fibremonitor.shared-usage-tests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let sharedDefaults = try XCTUnwrap(UserDefaults(suiteName: sharedSuite))
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            sharedDefaults.removePersistentDomain(forName: sharedSuite)
+        }
+
+        let passwordStore = InMemoryPasswordStore()
+        let settings = SettingsStore(defaults: defaults, passwordStore: passwordStore, sharedDefaults: sharedDefaults)
+        let profile = settings.addProfile(RouterProfile.mtnTemplate(), password: "test-password")
+
+        let calendar = Calendar.current
+        let now = Date()
+        let today = calendar.startOfDay(for: now)
+        let yesterday = try XCTUnwrap(calendar.date(byAdding: .day, value: -1, to: today))
+        let yesterdayMorning = try XCTUnwrap(calendar.date(bySettingHour: 9, minute: 0, second: 0, of: yesterday))
+        let lastSampleAt = now.addingTimeInterval(-10)
+
+        settings.recordTrafficCounters(download: 1_000, upload: 500, for: profile.id, at: yesterdayMorning)
+        settings.recordTrafficCounters(download: 5_000, upload: 2_500, for: profile.id, at: lastSampleAt)
+        settings.recordSuccessfulSync(for: profile.id, at: lastSampleAt)
+        settings.recordConnectionObservation(isReachable: false, for: profile.id, at: lastSampleAt)
+
+        XCTAssertTrue(settings.hasActiveProfileStatistics)
+        XCTAssertEqual(settings.connectionHistory.count, 1)
+
+        let resetDate = now
+        settings.resetUsageStatistics(for: profile.id, at: resetDate)
+
+        XCTAssertEqual(settings.dataUsageSummary.todayDownloadBytes, 0)
+        XCTAssertEqual(settings.dataUsageSummary.todayUploadBytes, 0)
+        XCTAssertEqual(settings.dataUsageSummary.monthDownloadBytes, 0)
+        XCTAssertEqual(settings.dataUsageSummary.monthUploadBytes, 0)
+        XCTAssertEqual(settings.dataUsageSummary.totalDownloadBytes, 0)
+        XCTAssertEqual(settings.dataUsageSummary.totalUploadBytes, 0)
+        XCTAssertTrue(settings.connectionHistory.isEmpty)
+        XCTAssertFalse(settings.hasActiveProfileStatistics)
+        XCTAssertNotNil(settings.dataUsageSummary.lastSuccessfulSyncAt)
+
+        // Relaunching with the same defaults + shared App Group defaults must not resurrect cleared days.
+        let relaunched = SettingsStore(defaults: defaults, passwordStore: passwordStore, sharedDefaults: sharedDefaults)
+        XCTAssertEqual(relaunched.dataUsageSummary.todayDownloadBytes, 0)
+        XCTAssertEqual(relaunched.dataUsageSummary.totalDownloadBytes, 0)
+        XCTAssertFalse(relaunched.hasActiveProfileStatistics)
+
+        let postResetSampleAt = resetDate.addingTimeInterval(15)
+        relaunched.recordTrafficCounters(download: 5_600, upload: 2_800, for: profile.id, at: postResetSampleAt)
+
+        XCTAssertEqual(relaunched.dataUsageSummary.todayDownloadBytes, 600)
+        XCTAssertEqual(relaunched.dataUsageSummary.todayUploadBytes, 300)
+        XCTAssertEqual(relaunched.dataUsageSummary.totalDownloadBytes, 600)
+        XCTAssertEqual(relaunched.dataUsageSummary.totalUploadBytes, 300)
+        let todayPoint = relaunched.dataUsageSummary.historicalDailyHistory.first {
+            calendar.isDate($0.date, inSameDayAs: postResetSampleAt)
+        }
+        XCTAssertEqual(todayPoint?.isPartial, true)
+    }
+
+    @MainActor
+    func testResetUsageStatisticsWithStaleBaselineReanchorsNextSampleAndIsolatesOtherProfiles() throws {
+        let suite = "dev.mattdev0.fibremonitor.usage-tests.\(UUID().uuidString)"
+        let sharedSuite = "dev.mattdev0.fibremonitor.shared-usage-tests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let sharedDefaults = try XCTUnwrap(UserDefaults(suiteName: sharedSuite))
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            sharedDefaults.removePersistentDomain(forName: sharedSuite)
+        }
+
+        let settings = SettingsStore(defaults: defaults, passwordStore: InMemoryPasswordStore(), sharedDefaults: sharedDefaults)
+        let profileA = settings.addProfile(RouterProfile.mtnTemplate(), password: "test-password-a")
+        let profileB = settings.addProfile(RouterProfile.mtnTemplate(), password: "test-password-b", select: false)
+
+        let resetDate = Date()
+        let staleSampleAt = resetDate.addingTimeInterval(-4 * 60 * 60)
+
+        settings.recordTrafficCounters(download: 1_000, upload: 500, for: profileA.id, at: staleSampleAt.addingTimeInterval(-60))
+        settings.recordTrafficCounters(download: 5_000, upload: 2_500, for: profileA.id, at: staleSampleAt)
+        settings.recordTrafficCounters(download: 1_000, upload: 500, for: profileB.id, at: staleSampleAt.addingTimeInterval(-60))
+        settings.recordTrafficCounters(download: 9_000, upload: 4_000, for: profileB.id, at: staleSampleAt)
+
+        settings.resetUsageStatistics(for: profileA.id, at: resetDate)
+
+        XCTAssertFalse(settings.hasStatistics(for: profileA.id))
+        XCTAssertTrue(settings.hasStatistics(for: profileB.id))
+
+        let firstPostResetAt = resetDate.addingTimeInterval(5 * 60)
+        settings.recordTrafficCounters(download: 50_000_000, upload: 25_000_000, for: profileA.id, at: firstPostResetAt)
+        XCTAssertEqual(settings.dataUsageSummary.todayDownloadBytes, 0)
+        XCTAssertEqual(settings.dataUsageSummary.totalDownloadBytes, 0)
+
+        settings.recordTrafficCounters(download: 50_001_000, upload: 25_000_400, for: profileA.id, at: firstPostResetAt.addingTimeInterval(10))
+        XCTAssertEqual(settings.dataUsageSummary.todayDownloadBytes, 1_000)
+        XCTAssertEqual(settings.dataUsageSummary.todayUploadBytes, 400)
+        XCTAssertEqual(settings.dataUsageSummary.totalDownloadBytes, 1_000)
+        XCTAssertEqual(settings.dataUsageSummary.totalUploadBytes, 400)
+    }
+
+    @MainActor
     private func makeStore() -> (UserDefaults, String, SettingsStore, RouterProfile) {
         let suite = "dev.mattdev0.fibremonitor.usage-tests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!

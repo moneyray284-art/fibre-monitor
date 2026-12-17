@@ -95,4 +95,82 @@ final class WidgetSnapshotTests: XCTestCase {
         RouterSnapshotCache.clear(ifMatchingProfileID: profileA)
         XCTAssertNil(RouterSnapshotCache.load())
     }
+
+    @MainActor
+    func testResetUsageZeroesSnapshotMetricsWhilePreservingRouterMetadataAndGuardingLegacyHost() {
+        let profileID = UUID().uuidString
+        defer {
+            RouterSnapshotCache.save(
+                rxPowerDbm: nil,
+                routerHost: nil,
+                routerProfileID: profileID,
+                summary: DataUsageSummary(),
+                pppoeUptimeSeconds: nil,
+                at: Date()
+            )
+            RouterSnapshotCache.clear(ifMatchingProfileID: profileID)
+        }
+
+        let initialSummary = DataUsageSummary(
+            todayDownloadBytes: 400,
+            todayUploadBytes: 200,
+            monthDownloadBytes: 1_200,
+            monthUploadBytes: 600
+        )
+        RouterSnapshotCache.save(
+            rxPowerDbm: -18.4,
+            routerHost: "192.168.100.1",
+            routerProfileID: profileID,
+            routerModel: "HG8145X6",
+            routerName: "Home Fibre",
+            summary: initialSummary,
+            onlineClientCount: 7,
+            offlineClientCount: 1,
+            pppoeUptimeSeconds: 7200,
+            at: Date()
+        )
+
+        RouterSnapshotCache.updateUsage(
+            summary: DataUsageSummary(),
+            routerProfileID: profileID,
+            routerHost: "192.168.100.1",
+            at: Date()
+        )
+
+        let updated = RouterSnapshotCache.load()
+        XCTAssertEqual(updated?.todayDownloadBytes, 0)
+        XCTAssertEqual(updated?.todayUploadBytes, 0)
+        XCTAssertEqual(updated?.todayTotalBytes, 0)
+        XCTAssertEqual(updated?.monthDownloadBytes, 0)
+        XCTAssertEqual(updated?.monthUploadBytes, 0)
+        XCTAssertEqual(updated?.monthTotalBytes, 0)
+        XCTAssertNil(updated?.dailyAverageBytes)
+        XCTAssertEqual(updated?.routerName, "Home Fibre")
+        XCTAssertEqual(updated?.rxPowerDbm, -18.4)
+        XCTAssertEqual(updated?.onlineClientCount, 7)
+
+        // Legacy snapshots without a profile ID must still verify routerHost before updating.
+        RouterSnapshotCache.save(
+            rxPowerDbm: -20.1,
+            routerHost: "192.168.8.1",
+            routerProfileID: nil,
+            routerModel: "HG8145V5",
+            routerName: "Legacy Router",
+            summary: initialSummary,
+            onlineClientCount: 3,
+            offlineClientCount: 0,
+            pppoeUptimeSeconds: 600,
+            at: Date()
+        )
+        RouterSnapshotCache.updateUsage(
+            summary: DataUsageSummary(),
+            routerProfileID: profileID,
+            routerHost: "192.168.100.1",
+            at: Date()
+        )
+        let legacySnapshot = RouterSnapshotCache.load()
+        XCTAssertEqual(legacySnapshot?.todayDownloadBytes, 400)
+        XCTAssertEqual(legacySnapshot?.monthDownloadBytes, 1_200)
+        XCTAssertEqual(legacySnapshot?.routerName, "Legacy Router")
+    }
 }

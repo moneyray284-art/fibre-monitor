@@ -12,6 +12,7 @@ public struct SettingsTabView: View {
     @State private var editorMode: RouterProfileEditorView.Mode?
     @State private var pendingDelete: RouterProfile?
     @State private var showRebootAlert = false
+    @State private var showResetStatisticsDialog = false
 
     public init(viewModel: MonitorViewModel) {
         self.viewModel = viewModel
@@ -73,6 +74,32 @@ public struct SettingsTabView: View {
             Button("Cancel", role: .cancel) { pendingDelete = nil }
         } message: {
             Text("This removes the profile, its Keychain password, and its saved device names from this iPhone.")
+        }
+        .confirmationDialog(
+            resetStatisticsDialogTitle,
+            isPresented: $showResetStatisticsDialog,
+            titleVisibility: .visible
+        ) {
+            if settings.hasActiveProfileStatistics {
+                Button("Reset Usage Statistics", role: .destructive) {
+                    viewModel.resetUsageStatistics(includeSpeedTests: false)
+                    Haptics.notify(.warning)
+                }
+            }
+            if settings.hasActiveProfileStatistics && viewModel.hasResettableSpeedTestStatistics {
+                Button("Reset Usage & Speed Tests", role: .destructive) {
+                    viewModel.resetUsageStatistics(includeSpeedTests: true)
+                    Haptics.notify(.warning)
+                }
+            } else if !settings.hasActiveProfileStatistics && viewModel.hasResettableSpeedTestStatistics {
+                Button("Clear Speed Test History", role: .destructive) {
+                    viewModel.resetSpeedTestStatistics()
+                    Haptics.notify(.warning)
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(resetStatisticsDialogMessage)
         }
     }
 
@@ -340,6 +367,23 @@ public struct SettingsTabView: View {
 
     private var systemAndAboutSection: some View {
         Section("System & About") {
+            if settings.isConfigured || viewModel.hasResettableSpeedTestStatistics {
+                Button(role: .destructive) {
+                    showResetStatisticsDialog = true
+                } label: {
+                    HStack(spacing: 8) {
+                        Label("Reset Statistics…", systemImage: "arrow.counterclockwise")
+                        Spacer(minLength: 8)
+                        Text(statisticsSummaryText)
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(palette.textSecondary.color)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                    }
+                }
+                .disabled(!canResetAnyStatistics)
+            }
+
             if settings.isConfigured {
                 Button(role: .destructive) {
                     showRebootAlert = true
@@ -391,6 +435,56 @@ public struct SettingsTabView: View {
         if !viewModel.health.model.isEmpty { return viewModel.health.model }
         if let model = settings.activeProfile?.detectedModel, !model.isEmpty { return model }
         return "ONT"
+    }
+
+    private var canResetAnyStatistics: Bool {
+        settings.hasActiveProfileStatistics || viewModel.hasResettableSpeedTestStatistics
+    }
+
+    private var recordedUsageBytes: UInt64 {
+        let summary = settings.dataUsageSummary
+        let totalSum = summary.totalDownloadBytes.addingReportingOverflow(summary.totalUploadBytes)
+        let monthSum = summary.monthDownloadBytes.addingReportingOverflow(summary.monthUploadBytes)
+        let todaySum = summary.todayDownloadBytes.addingReportingOverflow(summary.todayUploadBytes)
+        let totalBytes = totalSum.overflow ? UInt64.max : totalSum.partialValue
+        let monthBytes = monthSum.overflow ? UInt64.max : monthSum.partialValue
+        let todayBytes = todaySum.overflow ? UInt64.max : todaySum.partialValue
+        return max(totalBytes, max(monthBytes, todayBytes))
+    }
+
+    private var statisticsSummaryText: String {
+        if recordedUsageBytes > 0 {
+            return "\(recordedUsageBytes.formatted(.byteCount(style: .file))) recorded"
+        }
+        if settings.hasActiveProfileStatistics {
+            let count = settings.connectionHistory.count
+            return "\(count) outage\(count == 1 ? "" : "s") logged"
+        }
+        if viewModel.hasResettableSpeedTestStatistics {
+            let count = max(viewModel.speedHistory.count, viewModel.activeSpeedTestRecord == nil ? 0 : 1)
+            return "\(count) speed test\(count == 1 ? "" : "s")"
+        }
+        return "No data"
+    }
+
+    private var resetStatisticsDialogTitle: String {
+        if settings.hasActiveProfileStatistics, let name = settings.activeProfile?.name, !name.isEmpty {
+            return "Reset Statistics for \"\(name)\"?"
+        }
+        if !settings.hasActiveProfileStatistics && viewModel.hasResettableSpeedTestStatistics {
+            return "Clear Speed Test History?"
+        }
+        return "Reset Statistics?"
+    }
+
+    private var resetStatisticsDialogMessage: String {
+        if settings.hasActiveProfileStatistics && viewModel.hasResettableSpeedTestStatistics {
+            return "Choose which local statistics to clear on this iPhone. Widget totals update immediately, and your router's internal counters are not affected."
+        }
+        if settings.hasActiveProfileStatistics {
+            return "This clears LinkWave's recorded usage history and widget totals on this iPhone. Your router's internal counters are not affected."
+        }
+        return "This clears your saved speed test results on this iPhone."
     }
 }
 
