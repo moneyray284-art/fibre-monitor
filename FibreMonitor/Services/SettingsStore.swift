@@ -533,6 +533,19 @@ public final class SettingsStore: ObservableObject {
         return events.sorted { $0.startedAt > $1.startedAt }
     }
 
+    public var hasActiveProfileStatistics: Bool {
+        guard let id = activeProfile?.id else { return false }
+        return hasStatistics(for: id)
+    }
+
+    public func hasStatistics(for profileId: UUID) -> Bool {
+        guard let usage = usageByProfile[profileId.uuidString] else { return false }
+        if usage.totalDownloadBytes > 0 || usage.totalUploadBytes > 0 { return true }
+        if usage.days.values.contains(where: { $0.downloadBytes > 0 || $0.uploadBytes > 0 }) { return true }
+        if !(usage.connectionInterruptions ?? []).isEmpty { return true }
+        return false
+    }
+
     public var credentials: HuaweiOntClient.Credentials {
         .init(
             host: host.trimmingCharacters(in: .whitespaces),
@@ -961,6 +974,44 @@ public final class SettingsStore: ObservableObject {
         usageByProfile[profileId.uuidString] = usage
         saveUsage()
         refreshDataUsageSummary()
+    }
+
+    /// Clears persisted daily, monthly, and all-time traffic totals and connection interruption
+    /// logs for the given profile while preserving its validation timestamp and any fresh WAN
+    /// counter baseline so subsequent live polls only count post-reset traffic.
+    public func resetUsageStatistics(for profileId: UUID, at date: Date = Date()) {
+        let key = profileId.uuidString
+        let existing = usageByProfile[key]
+        var reset = ProfileUsage()
+        reset.lastSuccessfulSyncAt = existing?.lastSuccessfulSyncAt
+        reset.partialTrackingVersion = 2
+
+        let todayKey = Self.dayKey(for: date)
+        reset.chartStartDayKey = todayKey
+
+        if let existing,
+           let lastDown = existing.lastDownloadCounter,
+           let lastUp = existing.lastUploadCounter,
+           let sampleAt = existing.lastCounterSampleAt,
+           date >= sampleAt,
+           date.timeIntervalSince(sampleAt) <= 60 {
+            reset.lastDownloadCounter = lastDown
+            reset.lastUploadCounter = lastUp
+            reset.lastCounterSource = existing.lastCounterSource
+            reset.lastCounterSampleAt = date
+            reset.observedDayKeys = [todayKey]
+            reset.incompleteDayKeys = [todayKey]
+        }
+
+        usageByProfile[key] = reset
+        saveUsage()
+        if activeProfile?.id == profileId {
+            let previousRevision = usageHistoryRevision
+            refreshDataUsageSummary()
+            if usageHistoryRevision == previousRevision {
+                usageHistoryRevision &+= 1
+            }
+        }
     }
 
     private func refreshDataUsageSummary() {

@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import SwiftUI
 
@@ -37,9 +38,18 @@ public final class SpeedTestCoordinator: ObservableObject {
     private var smoothedDownloadMbps = 0.0
     private var smoothedUploadMbps = 0.0
     private var speedScaleMax = 120.0
+    private var resetCancellable: AnyCancellable?
 
     public init(viewModel: MonitorViewModel) {
         self.viewModel = viewModel
+        self.resetCancellable = viewModel.$speedTestResetRevision
+            .dropFirst()
+            .sink { [weak self] _ in
+                guard let self, !self.isRunning else { return }
+                self.inspectedHistoryID = nil
+                self.resetCurrentRun()
+                self.progress = SpeedTestProgress(phase: .idle)
+            }
     }
 
     deinit {

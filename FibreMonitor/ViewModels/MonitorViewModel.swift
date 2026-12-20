@@ -64,6 +64,7 @@ public final class MonitorViewModel: ObservableObject {
     @Published public private(set) var isSpeedTestRunning = false
     @Published public private(set) var speedHistory: [SpeedTestRecord] = []
     @Published public private(set) var activeSpeedTestRecord: SpeedTestRecord?
+    @Published public private(set) var speedTestResetRevision = 0
     @Published public private(set) var isLiveTrafficActive = false
     @Published public private(set) var isForegroundSessionReady = false
     @Published public private(set) var isRouterLoginPaused = false
@@ -78,6 +79,9 @@ public final class MonitorViewModel: ObservableObject {
 
     public var isPhoneOnWifi: Bool { isConnectedToWiFi }
     public var canRunSpeedTest: Bool { isConnectedToWiFi && hasInternetPath }
+    public var hasResettableSpeedTestStatistics: Bool {
+        !isSpeedTestRunning && (!speedHistory.isEmpty || activeSpeedTestRecord != nil)
+    }
 
     public let settings: SettingsStore
     private var client: any RouterProvider
@@ -457,6 +461,33 @@ public final class MonitorViewModel: ObservableObject {
     func clearSpeedTestHistory() {
         speedHistory = []
         persistSpeedHistory()
+    }
+
+    public func resetSpeedTestStatistics() {
+        guard !isSpeedTestRunning else { return }
+        activeSpeedTestRecord = nil
+        speedHistory = []
+        persistSpeedHistory()
+        speedTestResetRevision &+= 1
+    }
+
+    public func resetUsageStatistics(includeSpeedTests: Bool = false, at date: Date = Date()) {
+        if date > lastTrafficSampleAt {
+            lastTrafficSampleAt = date
+        }
+        if let profile = settings.activeProfile {
+            settings.resetUsageStatistics(for: profile.id, at: date)
+            RouterSnapshotCache.updateUsage(
+                summary: settings.dataUsageSummary,
+                routerProfileID: profile.id.uuidString,
+                routerHost: profile.host,
+                at: date
+            )
+            refreshLiveActivity(force: true)
+        }
+        if includeSpeedTests {
+            resetSpeedTestStatistics()
+        }
     }
 
     private static func loadSpeedHistory() -> [SpeedTestRecord] {

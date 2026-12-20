@@ -45,7 +45,7 @@ public enum RouterSnapshotCache {
         if let routerProfileID, let existingID = snapshot.routerProfileID, existingID != routerProfileID {
             return
         }
-        if routerProfileID == nil,
+        if (routerProfileID == nil || snapshot.routerProfileID == nil),
            let routerHost,
            let existingHost = snapshot.routerHost,
            existingHost.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()

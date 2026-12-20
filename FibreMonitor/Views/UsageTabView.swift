@@ -224,6 +224,11 @@ public struct UsageTabView: View {
             in: derivedData.previousMonths,
             selectedMonth: selectedUsageMonth
         )
+        if !Calendar.current.isDate(selectedUsageMonth, equalTo: Date(), toGranularity: .month),
+           derivedData.selectedMonthSummary == nil {
+            selectUsageMonth(Date())
+            return
+        }
         refreshForecast()
     }
 
