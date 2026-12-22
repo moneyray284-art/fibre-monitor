@@ -37,7 +37,7 @@ final class Phase4WritesTests: XCTestCase {
         transport.on("/login.cgi", Fixtures.loginOk)
         transport.on("/html/bbsp/userdevinfo/set.cgi", "")
         transport.on("/html/amp/common/wlan_list.asp", Fixtures.gnmtnWlanList())
-        transport.on("/html/bbsp/common/GetLanUserDevInfo.asp", Fixtures.gnmtnDevices)
+        transport.on("/html/bbsp/common/GetLanUserDevInfo.asp", Fixtures.renamedGnmtnDevices(laptopAlias: "Studio\\x20Laptop"))
         transport.on("/html/bbsp/common/GetLanUserDhcpInfo.asp", Fixtures.gnmtnDhcpInfo)
 
         let client = HuaweiOntClient(
@@ -74,6 +74,81 @@ final class Phase4WritesTests: XCTestCase {
             "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0"
         ])
         XCTAssertTrue(transport.paths().contains("/html/bbsp/common/GetLanUserDevInfo.asp"))
+    }
+
+    func testRenameDeviceIsConfirmedByTheRouterList() async throws {
+        let transport = renameTransport()
+        let client = HuaweiOntClient(
+            credentials: .init(host: "192.168.100.1", username: "admin", password: "secret"),
+            transport: transport,
+            confirmationDelay: 0
+        )
+
+        // The router keeps the old name.
+        do {
+            _ = try await client.renameDevice(laptop, alias: "Studio Laptop")
+            XCTFail("Expected notConfirmed")
+        } catch {
+            XCTAssertEqual(error as? OntError, .notConfirmed)
+        }
+
+        // The new name only shows up on the second read.
+        transport.on("/html/bbsp/common/GetLanUserDevInfo.asp",
+                     Fixtures.gnmtnDevices,
+                     Fixtures.renamedGnmtnDevices(laptopAlias: "Studio\\x20Laptop"))
+        let renamed = try await client.renameDevice(laptop, alias: "Studio Laptop")
+        XCTAssertEqual(renamed.first { $0.mac == laptop.mac }?.routerAlias, "Studio Laptop")
+
+        // Firmware that escapes UTF-8 byte by byte still counts as confirmed.
+        transport.on("/html/bbsp/common/GetLanUserDevInfo.asp", Fixtures.renamedGnmtnDevices(laptopAlias: "Caf\\xc3\\xa9"))
+        _ = try await client.renameDevice(laptop, alias: "Café")
+    }
+
+    @MainActor
+    func testUnconfirmedRenameKeepsTheLocalNickname() async {
+        let suiteName = "Phase4WritesTests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let settings = SettingsStore(defaults: defaults, passwordStore: InMemoryPasswordStore())
+        settings.addProfile(RouterProfile.mtnTemplate(), password: "secret")
+        settings.setAlias("Local Phone Nickname", for: laptop.mac)
+
+        let vm = MonitorViewModel(settings: settings, transport: renameTransport())
+        do {
+            try await vm.renameDeviceOnRouter(laptop, alias: "New Router Name")
+            XCTFail("Expected notConfirmed")
+        } catch {
+            XCTAssertEqual(error as? OntError, .notConfirmed)
+        }
+        XCTAssertEqual(settings.alias(for: laptop.mac), "Local Phone Nickname")
+        XCTAssertNil(vm.actionMessage)
+    }
+
+    private var laptop: OntDevice {
+        OntDevice(
+            domain: "InternetGatewayDevice.LANDevice.1.X_HW_UserDev.2",
+            mac: "02:00:5e:00:00:03",
+            ip: "192.168.2.2",
+            hostName: "Work-Laptop",
+            routerAlias: "Laptop Alias",
+            dhcpVendor: "MSFT 5.0",
+            port: .wifi5(ssidIndex: 2),
+            isOnline: true,
+            connectedTime: "0:9",
+            userSpecifiedDeviceType: "3"
+        )
+    }
+
+    /// A router that accepts the rename request but keeps listing the old name.
+    private func renameTransport() -> FakeTransport {
+        let transport = FakeTransport()
+        transport.on("/index.asp", Fixtures.indexPage)
+        transport.on("/asp/GetRandCount.asp", Fixtures.token)
+        transport.on("/html/ssmp/common/GetRandToken.asp", Fixtures.token)
+        transport.on("/login.cgi", Fixtures.loginOk)
+        transport.on("/html/bbsp/userdevinfo/set.cgi", "")
+        transport.on("/html/bbsp/common/GetLanUserDevInfo.asp", Fixtures.gnmtnDevices)
+        return transport
     }
 
     func testRenameDeviceRejectsMissingDomainAndInvalidAlias() async {
@@ -322,19 +397,23 @@ final class Phase4WritesTests: XCTestCase {
         XCTAssertTrue(dropResult.connectionDropped)
         XCTAssertNil(dropResult.wifi)
 
-        // Case B: #704 succeeds and wlan_list.asp re-fetches cleanly.
+        // Case B: #704 succeeds and WlanBasic.asp shows the new settings on the second read.
         let succeeding = FakeTransport()
         succeeding.on("/index.asp", Fixtures.indexPage)
         succeeding.on("/asp/GetRandCount.asp", Fixtures.token)
         succeeding.on("/html/ssmp/common/GetRandToken.asp", Fixtures.token)
-        succeeding.on("/html/amp/wlanbasic/WlanBasic.asp", Fixtures.gnmtnWlanBasic())
+        succeeding.on("/html/amp/wlanbasic/WlanBasic.asp",
+                      Fixtures.gnmtnWlanBasic(),
+                      Fixtures.gnmtnWlanBasic(),
+                      Fixtures.editedGnmtnWlanBasic(ssid: "Renamed5G", password: "NewPassword!9"))
         succeeding.on("/login.cgi", Fixtures.loginOk)
         succeeding.on("/html/amp/wlanbasic/set.cgi", "")
         succeeding.on("/html/amp/common/wlan_list.asp", Fixtures.gnmtnWlanList())
 
         let okClient = HuaweiOntClient(
             credentials: .init(host: "192.168.100.1", username: "admin", password: "secret"),
-            transport: succeeding
+            transport: succeeding,
+            confirmationDelay: 0
         )
         let okResult = try await okClient.updateWifiCredentials(
             config: cfg,
@@ -344,6 +423,77 @@ final class Phase4WritesTests: XCTestCase {
         XCTAssertFalse(okResult.connectionDropped)
         XCTAssertNotNil(okResult.wifi)
         XCTAssertTrue(succeeding.paths().contains("/html/amp/wlanbasic/set.cgi"))
+    }
+
+    func testUpdateWifiCredentialsReportsNotConfirmedWhenTheRouterKeepsOldSettings() async throws {
+        let cfg = try XCTUnwrap(HuaweiOntClient.parseWlanBasic(Fixtures.gnmtnWlanBasic()).first { $0.ssidIndex == 2 })
+        let cases: [(ssid: String, pageAfterSaving: String)] = [
+            ("Renamed5G", Fixtures.gnmtnWlanBasic()),
+            // Only the passphrase changes, so the matching name proves nothing.
+            (cfg.ssid, Fixtures.gnmtnWlanBasic()),
+            // The router kept the new name but not the new passphrase.
+            ("Renamed5G", Fixtures.editedGnmtnWlanBasic(ssid: "Renamed5G", password: "old-password")),
+        ]
+        for (ssid, page) in cases {
+            let client = wifiClient(pageAfterSaving: page)
+            do {
+                _ = try await client.updateWifiCredentials(config: cfg, newSsid: ssid, newPassword: "NewPassword!9")
+                XCTFail("Expected notConfirmed for \(ssid)")
+            } catch {
+                XCTAssertEqual(error as? OntError, .notConfirmed)
+            }
+        }
+    }
+
+    func testUpdateWifiCredentialsConfirmsAPassphraseOnlyChange() async throws {
+        let cfg = try XCTUnwrap(HuaweiOntClient.parseWlanBasic(Fixtures.gnmtnWlanBasic()).first { $0.ssidIndex == 2 })
+        let client = wifiClient(pageAfterSaving: Fixtures.editedGnmtnWlanBasic(password: "NewPassword!9"))
+        let result = try await client.updateWifiCredentials(config: cfg, newSsid: cfg.ssid, newPassword: "NewPassword!9")
+        XCTAssertFalse(result.connectionDropped)
+    }
+
+    func testUpdateWifiCredentialsReportsPermissionDenied() async throws {
+        let cfg = try XCTUnwrap(HuaweiOntClient.parseWlanBasic(Fixtures.gnmtnWlanBasic()).first { $0.ssidIndex == 2 })
+        let client = wifiClient(pageAfterSaving: Fixtures.gnmtnWlanBasic(), saveReply: "<html>Err_No_Right</html>")
+        do {
+            _ = try await client.updateWifiCredentials(config: cfg, newSsid: "Renamed5G", newPassword: "NewPassword!9")
+            XCTFail("Expected permission denied")
+        } catch {
+            XCTAssertEqual(error as? OntError, .wifiModificationNotAllowed)
+        }
+    }
+
+    func testUpdateWifiCredentialsTreatsLosingTheRouterWhileConfirmingAsADrop() async throws {
+        let cfg = try XCTUnwrap(HuaweiOntClient.parseWlanBasic(Fixtures.gnmtnWlanBasic()).first { $0.ssidIndex == 2 })
+        let transport = DropOnPathTransport(dropPrefix: "/html/amp/wlanbasic/WlanBasic.asp", after: "/html/amp/wlanbasic/set.cgi")
+        transport.on("/index.asp", Fixtures.indexPage)
+        transport.on("/asp/GetRandCount.asp", Fixtures.token)
+        transport.on("/login.cgi", Fixtures.loginOk)
+        transport.on("/html/amp/wlanbasic/WlanBasic.asp", Fixtures.gnmtnWlanBasic())
+        transport.on("/html/amp/wlanbasic/set.cgi", "")
+        let client = HuaweiOntClient(
+            credentials: .init(host: "192.168.100.1", username: "admin", password: "secret"),
+            transport: transport,
+            confirmationDelay: 0
+        )
+        let result = try await client.updateWifiCredentials(config: cfg, newSsid: "Renamed5G", newPassword: "NewPassword!9")
+        XCTAssertTrue(result.connectionDropped)
+    }
+
+    /// A client whose router shows `pageAfterSaving` once the settings were sent.
+    private func wifiClient(pageAfterSaving: String, saveReply: String = "") -> HuaweiOntClient {
+        let transport = FakeTransport()
+        transport.on("/index.asp", Fixtures.indexPage)
+        transport.on("/asp/GetRandCount.asp", Fixtures.token)
+        transport.on("/login.cgi", Fixtures.loginOk)
+        transport.on("/html/amp/wlanbasic/WlanBasic.asp", Fixtures.gnmtnWlanBasic(), pageAfterSaving)
+        transport.on("/html/amp/wlanbasic/set.cgi", saveReply)
+        transport.on("/html/amp/common/wlan_list.asp", Fixtures.gnmtnWlanList())
+        return HuaweiOntClient(
+            credentials: .init(host: "192.168.100.1", username: "admin", password: "secret"),
+            transport: transport,
+            confirmationDelay: 0
+        )
     }
 
     // MARK: - ViewModel Phase 4 Writes & Radio Safety
@@ -358,7 +508,7 @@ final class Phase4WritesTests: XCTestCase {
         transport.on("/login.cgi", Fixtures.loginOk)
         transport.on("/html/bbsp/userdevinfo/set.cgi", "")
         transport.on("/html/amp/common/wlan_list.asp", Fixtures.gnmtnWlanList())
-        transport.on("/html/bbsp/common/GetLanUserDevInfo.asp", Fixtures.gnmtnDevices)
+        transport.on("/html/bbsp/common/GetLanUserDevInfo.asp", Fixtures.renamedGnmtnDevices(laptopAlias: "New\\x20Router\\x20Name"))
         transport.on("/html/bbsp/common/GetLanUserDhcpInfo.asp", Fixtures.gnmtnDhcpInfo)
 
         let suiteName = "Phase4WritesTests-\(UUID().uuidString)"
@@ -423,9 +573,14 @@ final class Phase4WritesTests: XCTestCase {
 private final class DropOnPathTransport: OntTransport, @unchecked Sendable {
     private let delegate = FakeTransport()
     private let dropPrefix: String
+    private let trigger: String?
+    private var isDropping: Bool
 
-    init(dropPrefix: String) {
+    /// Drops requests to `dropPrefix`, either always or once a request to `trigger` has been sent.
+    init(dropPrefix: String, after trigger: String? = nil) {
         self.dropPrefix = dropPrefix
+        self.trigger = trigger
+        self.isDropping = trigger == nil
     }
 
     func on(_ prefix: String, _ reply: String) {
@@ -433,9 +588,10 @@ private final class DropOnPathTransport: OntTransport, @unchecked Sendable {
     }
 
     func send(_ request: OntRequest, host: String) async throws -> String {
-        if request.path.hasPrefix(dropPrefix) {
+        if isDropping, request.path.hasPrefix(dropPrefix) {
             throw URLError(.networkConnectionLost)
         }
+        if let trigger, request.path.hasPrefix(trigger) { isDropping = true }
         return try await delegate.send(request, host: host)
     }
 

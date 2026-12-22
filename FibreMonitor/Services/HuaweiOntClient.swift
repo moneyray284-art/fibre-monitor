@@ -30,20 +30,33 @@ public actor HuaweiOntClient {
     private var loggedIn = false
     public private(set) var detectedIdentity: RouterIdentity?
 
-    private var lastCounters: (rx: UInt64, tx: UInt64, source: TrafficCounterSource, time: Date)?
+    private var lastCounters: (rx: UInt64, tx: UInt64, source: TrafficCounterSource, interface: String?, time: Date)?
     private var opticStatsAvailable: Bool?
     private var consecutiveZeroDownloadSamples = 0
     private var consecutiveZeroUploadSamples = 0
     private var traffic = TrafficState()
     private let maxHistory = 60
+    /// Pages that failed right after a fresh login, and until when another login isn't worth trying.
+    private var unavailablePages: [String: Date] = [:]
+    private static let missingPageInterval: TimeInterval = 120
+    /// Shorter for pages that worked before, so a router that is only restarting recovers quickly.
+    private static let failedPageInterval: TimeInterval = 10
+    /// Pages this router has served. If one of them goes missing, the session is the first suspect.
+    private var servedPages: Set<String> = []
+    /// Last proof that a session works: a page it served, or its login.
+    private var lastSessionProof: (generation: UInt64, at: Date)?
+    /// Nanoseconds between the reads that check whether the router kept a change.
+    private let confirmationDelay: UInt64
 
     public init(
         credentials: Credentials,
         transport: OntTransport = URLSessionOntTransport(),
-        credentialsPreviouslyValidated: Bool = false
+        credentialsPreviouslyValidated: Bool = false,
+        confirmationDelay: UInt64 = 2_000_000_000
     ) {
         self.credentials = credentials
         self.transport = transport
+        self.confirmationDelay = confirmationDelay
         self.authCoordinator = RouterAuthCoordinator(
             credentials: credentials,
             transport: transport,
@@ -55,12 +68,15 @@ public actor HuaweiOntClient {
         guard new != credentials else { return }
         credentials = new
         loggedIn = false
+        unavailablePages = [:]
+        servedPages = []
         await authCoordinator.updateCredentials(new)
         await transport.resetSession(host: new.host)
         resetTrafficCounterBaseline()
         opticStatsAvailable = nil
         traffic = TrafficState()
         wanDomain = nil
+        didLookUpWan = false
         ssidBands = [:]
         detectedIdentity = nil
     }
@@ -70,11 +86,13 @@ public actor HuaweiOntClient {
         await logout()
         credentials = new
         loggedIn = false
+        servedPages = []
         await authCoordinator.updateCredentials(new)
         resetTrafficCounterBaseline()
         opticStatsAvailable = nil
         traffic = TrafficState()
         wanDomain = nil
+        didLookUpWan = false
         ssidBands = [:]
         detectedIdentity = nil
         await transport.resetSession(host: new.host)
@@ -87,6 +105,9 @@ public actor HuaweiOntClient {
     // MARK: Session
 
     public func login() async throws {
+        // The login attempt is shared and outlives its caller, so a cancelled request must not start one:
+        // it would reopen the session right after a logout.
+        try Task.checkCancellation()
         guard !credentials.password.isEmpty, !credentials.host.trimmingCharacters(in: .whitespaces).isEmpty else {
             throw OntError.notConfigured
         }
@@ -105,9 +126,11 @@ public actor HuaweiOntClient {
         let currentHost = credentials.host
         await authCoordinator.beginSessionClose()
         loggedIn = false
+        unavailablePages = [:]
         resetTrafficCounterBaseline()
         opticStatsAvailable = nil
         wanDomain = nil
+        didLookUpWan = false
         ssidBands = [:]
         detectedIdentity = nil
         if wasLoggedIn, let token = try? await freshToken() {
@@ -122,6 +145,7 @@ public actor HuaweiOntClient {
     /// Stops login work and cancels transport requests without sending a logout over cellular.
     public func suspendForNetworkLoss() async {
         loggedIn = false
+        unavailablePages = [:]
         resetTrafficCounterBaseline()
         traffic.downloadMbps = 0
         traffic.uploadMbps = 0
@@ -144,17 +168,61 @@ public actor HuaweiOntClient {
             if let expect { return text.contains(expect) }
             return HuaweiJs.looksLikeData(text)
         }
+        let page = Self.pageKey(for: request)
+        let workedBefore = servedPages.contains(page)
         let response = try await sendAuthenticated(request)
-        if valid(response) { return response }
+        if valid(response) {
+            unavailablePages[page] = nil
+            return response
+        }
+        // Any reply counts as served there, but this one isn't the page.
+        if !workedBefore { servedPages.remove(page) }
+        guard !isKnownUnavailable(request) else { throw OntError.pageUnavailable(page) }
         let generation = await authCoordinator.currentGeneration()
         await invalidateSession(ifGeneration: generation)
         let retry = try await sendAuthenticated(request)
-        guard valid(retry) else { throw OntError.sessionExpired }
+        guard valid(retry) else {
+            if !workedBefore { servedPages.remove(page) }
+            markUnavailable(request)
+            throw OntError.pageUnavailable(page)
+        }
         return retry
     }
 
+    /// The request's page without its cache-busting query.
+    private static func pageKey(for request: OntRequest) -> String {
+        request.path.components(separatedBy: "?_=")[0]
+    }
+
+    private func markUnavailable(_ request: OntRequest) {
+        // Writes go to `.cgi` paths and always deserve the second try.
+        guard !request.path.contains(".cgi") else { return }
+        let page = Self.pageKey(for: request)
+        let interval = servedPages.contains(page) ? Self.failedPageInterval : Self.missingPageInterval
+        unavailablePages[page] = Date().addingTimeInterval(interval)
+    }
+
+    private func noteServed(_ request: OntRequest, generation: UInt64) {
+        servedPages.insert(Self.pageKey(for: request))
+        lastSessionProof = (generation, Date())
+    }
+
+    /// A 404 for a page this router never served, in a session that worked a moment ago, isn't an expired session.
+    private func isMissingFromRouter(_ request: OntRequest, generation: UInt64) -> Bool {
+        guard !request.path.contains(".cgi"), !servedPages.contains(Self.pageKey(for: request)),
+              let proof = lastSessionProof else { return false }
+        return proof.generation == generation && Date().timeIntervalSince(proof.at) < 10
+    }
+
+    private func isKnownUnavailable(_ request: OntRequest) -> Bool {
+        guard let retryAt = unavailablePages[Self.pageKey(for: request)] else { return false }
+        return Date() < retryAt
+    }
+
     /// Retries one request after Huawei drops its sid cookie or returns a login redirect.
-    /// URLSession reports HTTP 401/403/500 as `badServerResponse` (-1011) here.
+    /// URLSession reports HTTP 401/403/500 as `badServerResponse` (-1011) here, and 404 as `pageUnavailable`.
+    /// A page that fails right after that new login is missing or off limits on this router, so later
+    /// requests for it don't keep replacing a session that works for everything else.
     private func sendAuthenticated(_ request: OntRequest) async throws -> String {
         try await login()
         let generation = await authCoordinator.currentGeneration()
@@ -162,16 +230,28 @@ public actor HuaweiOntClient {
         do {
             firstResponse = try await transport.send(request, host: credentials.host)
         } catch {
-            guard Self.isExpiredSessionError(error) else { throw error }
+            guard Self.isExpiredSessionError(error) || Self.isPageUnavailableError(error),
+                  !isKnownUnavailable(request) else { throw error }
+            if Self.isPageUnavailableError(error), isMissingFromRouter(request, generation: generation) {
+                markUnavailable(request)
+                throw error
+            }
         }
 
-        if let firstResponse, !Self.looksLikeLoginPage(firstResponse) {
-            return firstResponse
+        if let firstResponse {
+            if !Self.looksLikeLoginPage(firstResponse) {
+                noteServed(request, generation: generation)
+                return firstResponse
+            }
+            guard !isKnownUnavailable(request) else {
+                throw OntError.pageUnavailable(Self.pageKey(for: request))
+            }
         }
 
         await invalidateSession(ifGeneration: generation)
         try await login()
         let retryGeneration = await authCoordinator.currentGeneration()
+        lastSessionProof = (retryGeneration, Date())
         do {
             let retryRequest = try await refreshedWlanTokenIfNeeded(in: request)
             let response = try await transport.send(retryRequest, host: credentials.host)
@@ -179,10 +259,14 @@ public actor HuaweiOntClient {
                 await invalidateSession(ifGeneration: retryGeneration)
                 throw OntError.sessionExpired
             }
+            noteServed(request, generation: retryGeneration)
             return response
         } catch {
             if Self.isExpiredSessionError(error) {
+                markUnavailable(request)
                 await invalidateSession(ifGeneration: retryGeneration)
+            } else if Self.isPageUnavailableError(error) {
+                markUnavailable(request)
             }
             throw error
         }
@@ -230,6 +314,11 @@ public actor HuaweiOntClient {
         return urlError.code == .badServerResponse || urlError.code == .userAuthenticationRequired
     }
 
+    private static func isPageUnavailableError(_ error: Error) -> Bool {
+        if case .pageUnavailable? = error as? OntError { return true }
+        return false
+    }
+
     private func freshToken() async throws -> String {
         let t = HuaweiJs.clean(try await transport.send(.init(.post, "/html/ssmp/common/GetRandToken.asp"), host: credentials.host))
         guard !t.isEmpty, !t.contains("<") else { throw OntError.sessionExpired }
@@ -256,18 +345,18 @@ public actor HuaweiOntClient {
             return traffic
         }
 
-        let text = try await fetch(.init(.get, "/html/bbsp/common/get_wan_list_pppwanstat.asp?_=\(Self.cacheBuster())"))
-        var stats = HuaweiJs.records(of: "WaninfoStats", in: text, fallbackParams: Self.statsParams)
-        if stats.isEmpty {
-            // IPoE (DHCP/static) WANs report through the IP variant.
-            let ip = try await fetch(.init(.get, "/html/bbsp/common/get_wan_list_ipwanstat.asp?_=\(Self.cacheBuster())"))
-            stats = HuaweiJs.records(of: "WaninfoStats", in: ip, fallbackParams: Self.statsParams)
-        }
-        guard let first = stats.first, let wanCounters = Self.countersWithPrecision(from: first) else {
-            throw OntError.badResponse("traffic counters")
+        let knownDomain = wanDomain
+        var stats: [[String: String]] = []
+        var wanError: Error = OntError.badResponse("traffic counters")
+        do {
+            stats = try await fetchWanStats()
+        } catch let error where Self.isUnsupportedStatsError(error) {
+            // Firmware without these pages can still have the GPON counters below.
+            wanError = error
         }
 
-        if !wanCounters.is64Bit, opticStatsAvailable == nil {
+        let isWan64Bit = stats.first.flatMap(Self.countersWithPrecision)?.is64Bit == true
+        if !isWan64Bit, opticStatsAvailable == nil {
             do {
                 let opticText = try await sendAuthenticated(
                     .init(.get, "/html/amp/opticinfo/opticinfo.asp?_=\(Self.cacheBuster())", ajax: false, timeoutInterval: 8)
@@ -279,7 +368,7 @@ public actor HuaweiOntClient {
                 }
                 opticStatsAvailable = false
             } catch {
-                if Self.isUnsupportedOpticStatsError(error) {
+                if Self.isUnsupportedStatsError(error) {
                     opticStatsAvailable = false
                 } else {
                     // Transient network, timeout, or cancellation error: keep 64-bit probing
@@ -289,15 +378,64 @@ public actor HuaweiOntClient {
             }
         }
 
+        guard !stats.isEmpty else { throw wanError }
+        if wanDomain == nil, !didLookUpWan {
+            // The router can list TR-069 and VoIP connections before the internet one.
+            _ = try? await fetchWan()
+            try Task.checkCancellation()
+            didLookUpWan = true
+        }
+        // Found since the counters were read, here or by a sync running alongside.
+        if wanDomain != knownDomain, internetIndex(in: stats) == nil { stats = try await fetchWanStats() }
+        let match = internetIndex(in: stats)
+        let index = match ?? 0
+        guard stats.indices.contains(index), let readable = Self.countersWithPrecision(from: stats[index]) else {
+            throw OntError.badResponse("traffic counters")
+        }
+        // Without a match these may be another connection's counters, so they get their own baseline.
+        let isFirstListed = wanDomain == nil || match == 0
         apply(
-            counters: (wanCounters.rx, wanCounters.tx),
-            source: wanCounters.is64Bit ? .wan64 : .wan32,
+            counters: (readable.rx, readable.tx),
+            source: readable.is64Bit ? .wan64 : .wan32,
+            interface: isFirstListed ? nil : (match == nil ? stats[index]["domain"] : wanDomain),
             at: now
         )
         return traffic
     }
 
-    private static func isUnsupportedOpticStatsError(_ error: Error) -> Bool {
+    /// Position of the internet connection's counters, once `fetchWan()` has found that connection.
+    private func internetIndex(in stats: [[String: String]]) -> Int? {
+        guard let wanDomain else { return nil }
+        return stats.firstIndex { record in
+            let domain = record["domain"] ?? ""
+            return domain == wanDomain || domain.hasPrefix(wanDomain + ".")
+        }
+    }
+
+    /// Byte counters of the listed WAN connections. IPoE (DHCP/static) ones are on the second page, which is
+    /// read only when the first doesn't have the internet connection.
+    private func fetchWanStats() async throws -> [[String: String]] {
+        var stats: [[String: String]] = []
+        var pageError: Error?
+        var isInternetPageMissing = false
+        for (page, connection) in [("get_wan_list_pppwanstat.asp", "WANPPPConnection"),
+                                   ("get_wan_list_ipwanstat.asp", "WANIPConnection")] {
+            do {
+                let text = try await fetch(.init(.get, "/html/bbsp/common/\(page)?_=\(Self.cacheBuster())"))
+                stats += HuaweiJs.records(of: "WaninfoStats", in: text, fallbackParams: Self.statsParams)
+            } catch let error where Self.isUnsupportedStatsError(error) {
+                pageError = pageError ?? error
+                if wanDomain?.contains(connection) == true { isInternetPageMissing = true }
+            }
+            if !stats.isEmpty, wanDomain == nil || internetIndex(in: stats) != nil { return stats }
+        }
+        // Another connection's counters aren't a substitute for the internet connection's.
+        if let pageError, stats.isEmpty || isInternetPageMissing { throw pageError }
+        return stats
+    }
+
+    private static func isUnsupportedStatsError(_ error: Error) -> Bool {
+        if isPageUnavailableError(error) { return true }
         guard let urlError = error as? URLError else { return false }
         return urlError.code == .fileDoesNotExist || urlError.code == .badServerResponse
     }
@@ -350,12 +488,18 @@ public actor HuaweiOntClient {
         return nil
     }
 
-    private func apply(counters: (rx: UInt64, tx: UInt64), source: TrafficCounterSource, at now: Date) {
+    private func apply(
+        counters: (rx: UInt64, tx: UInt64),
+        source: TrafficCounterSource,
+        interface: String? = nil,
+        at now: Date
+    ) {
         traffic.cumulativeDownloadBytes = counters.rx
         traffic.cumulativeUploadBytes = counters.tx
         traffic.cumulativeCounterSource = source
-        guard let last = lastCounters, last.source == source else {
-            lastCounters = (counters.rx, counters.tx, source, now)
+        traffic.cumulativeCounterInterface = interface
+        guard let last = lastCounters, last.source == source, last.interface == interface else {
+            lastCounters = (counters.rx, counters.tx, source, interface, now)
             return
         }
         let seconds = now.timeIntervalSince(last.time)
@@ -363,15 +507,17 @@ public actor HuaweiOntClient {
         // the next valid sample include the full elapsed byte delta instead of making
         // refresh timing create a false 0 Kbps reading.
         guard seconds >= 0.8 else { return }
-        let allowWrap = source == .wan32
+        // A reconnect restarts both counters together; a 32-bit wrap moves only one of them back.
+        let didRestart = counters.rx < last.rx && counters.tx < last.tx
+        let allowWrap = source == .wan32 && !didRestart
         guard let dRx = Self.delta(previous: last.rx, current: counters.rx, allow32BitWrap: allowWrap),
               let dTx = Self.delta(previous: last.tx, current: counters.tx, allow32BitWrap: allowWrap) else {
-            lastCounters = (counters.rx, counters.tx, source, now)
+            lastCounters = (counters.rx, counters.tx, source, interface, now)
             consecutiveZeroDownloadSamples = 0
             consecutiveZeroUploadSamples = 0
             return
         }
-        lastCounters = (counters.rx, counters.tx, source, now)
+        lastCounters = (counters.rx, counters.tx, source, interface, now)
         let down = Double(dRx) * 8 / seconds / 1_000_000
         let up = Double(dTx) * 8 / seconds / 1_000_000
         // Anything above 10 Gbps is a counter glitch, not traffic.
@@ -427,6 +573,7 @@ public actor HuaweiOntClient {
 
     /// Internet WAN used as the source interface for ping and traceroute.
     private var wanDomain: String?
+    private var didLookUpWan = false
 
     // MARK: Diagnostics (router-side ping / traceroute)
 
@@ -506,8 +653,9 @@ public actor HuaweiOntClient {
 
     private static func score(_ r: [String: String]) -> Int {
         var s = 0
-        if (r["ConnectionStatus"] ?? r["Status"]) == "Connected" { s += 4 }
-        if (r["ServiceList"] ?? "").uppercased().contains("INTERNET") { s += 2 }
+        // Comes first, so that an outage doesn't hand over to a management connection that is still up.
+        if (r["ServiceList"] ?? "").uppercased().contains("INTERNET") { s += 4 }
+        if (r["ConnectionStatus"] ?? r["Status"]) == "Connected" { s += 2 }
         if !(r["IPAddress"] ?? "").isEmpty { s += 1 }
         return s
     }
@@ -640,7 +788,8 @@ public actor HuaweiOntClient {
         return trimmed
     }
 
-    /// Renames a device on the router (`#198`), then re-fetches the device list.
+    /// Renames a device on the router (`#198`) and returns the refreshed list once it shows the new name.
+    /// Throws `notConfirmed` when the router keeps the old one.
     public func renameDevice(_ device: OntDevice, alias: String) async throws -> [OntDevice] {
         guard device.domain.hasPrefix("InternetGatewayDevice.LANDevice.1.X_HW_UserDev.") else {
             throw OntError.badResponse("device record")
@@ -656,7 +805,17 @@ public actor HuaweiOntClient {
                 ("x.X_HW_Token", token)
             ],
             ajax: false))
-        return try await fetchDevices()
+        // The list may lag behind the write, so read it twice before giving up.
+        let mac = Self.normalizedMac(device.mac)
+        for attempt in 0..<2 {
+            if attempt > 0 { try await Task.sleep(nanoseconds: confirmationDelay) }
+            let devices = try await fetchDevices()
+            if let renamed = devices.first(where: { Self.normalizedMac($0.mac) == mac }),
+               HuaweiJs.isSameText(renamed.routerAlias, as: cleanAlias) {
+                return devices
+            }
+        }
+        throw OntError.notConfirmed
     }
 
     // MARK: WLAN access control
@@ -825,7 +984,7 @@ public actor HuaweiOntClient {
 
     // MARK: Router health
 
-    private static func looksLikeLoginPage(_ text: String) -> Bool {
+    static func looksLikeLoginPage(_ text: String) -> Bool {
         let lower = text.lowercased()
         return lower.contains("login.cgi") || lower.contains("login.html")
             || lower.contains("txt_username") || lower.contains("txt_password")
@@ -1333,7 +1492,8 @@ public actor HuaweiOntClient {
         return OntRequest(.post, path, form: form, ajax: false, timeoutInterval: 2.0)
     }
 
-    /// Saves an SSID name and passphrase (`#704`) and re-reads `wlan_list.asp`, handling expected Wi-Fi drops gracefully.
+    /// Saves an SSID name and passphrase (`#704`), then reads `WlanBasic.asp` back until it shows them.
+    /// Handles expected Wi-Fi drops gracefully; throws `notConfirmed` when the router keeps its old settings.
     public func updateWifiCredentials(
         config: WifiSsidConfig,
         newSsid: String,
@@ -1344,16 +1504,43 @@ public actor HuaweiOntClient {
         let token = try Self.wlanPageToken(in: page)
         let request = try Self.wifiEditRequest(config: config, newSsid: newSsid, newPassword: newPassword, token: token)
         do {
-            _ = try await sendAuthenticated(request)
-        } catch let url as URLError where [.networkConnectionLost, .timedOut, .cannotConnectToHost, .notConnectedToInternet].contains(url.code) {
+            _ = try await checkedWifiWrite(request, token: token)
+        } catch let error as URLError where Self.isTransientWifiWriteError(error) {
             return WifiUpdateResult(wifi: nil, connectionDropped: true)
         }
-        do {
-            let refreshed = try await fetchWifi()
-            return WifiUpdateResult(wifi: refreshed, connectionDropped: false)
-        } catch {
-            return WifiUpdateResult(wifi: nil, connectionDropped: true)
+
+        // The page can still show the old settings while the radio restarts.
+        let band = WifiFrequencyBand.label(for: config.ssidIndex, fallback: config.lowerLayers)
+        for attempt in 0..<6 {
+            if attempt > 0 { try await Task.sleep(nanoseconds: confirmationDelay) }
+            do {
+                let saved = try await fetchWlanBasic(bandHint: band, ssidIndex: config.ssidIndex)
+                    .first { $0.ssidIndex == config.ssidIndex }
+                if let saved, Self.isWifiEdit(from: config, savedAs: saved, newSsid: newSsid, newPassword: newPassword) {
+                    return WifiUpdateResult(wifi: try? await fetchWifi(), connectionDropped: false)
+                }
+            } catch {
+                try Task.checkCancellation()
+                // Losing the router here means this iPhone was on the network that changed.
+                // Any other error is the router answering, so read again.
+                if error is CancellationError || (error is URLError && !Self.isExpiredSessionError(error)) {
+                    return WifiUpdateResult(wifi: nil, connectionDropped: true)
+                }
+            }
         }
+        throw OntError.notConfirmed
+    }
+
+    private static func isWifiEdit(
+        from previous: WifiSsidConfig,
+        savedAs saved: WifiSsidConfig,
+        newSsid: String,
+        newPassword: String
+    ) -> Bool {
+        guard HuaweiJs.isSameText(saved.ssid, as: newSsid) else { return false }
+        if saved.hasPskRecord, !saved.isPasswordMasked, !saved.psk.isEmpty { return saved.psk == newPassword }
+        // Without a readable passphrase, only a changed name proves that the router kept this edit.
+        return !HuaweiJs.isSameText(previous.ssid, as: newSsid)
     }
 
     // MARK: LAN
@@ -1607,10 +1794,17 @@ public actor HuaweiOntClient {
 
     public func reboot() async throws {
         let token = try await freshTokenLoggingIn()
-        // Same request the web UI's "Restart" button submits from the main page.
-        _ = try await sendAuthenticated(.init(.post,
-            "/CustomApp/set.cgi?x=InternetGatewayDevice.X_HW_DEBUG.SMP.DM.ResetBoard&RequestFile=../CustomApp/mainpage.asp",
-            form: [("x.X_HW_Token", token)], ajax: false))
+        do {
+            // Same request the web UI's "Restart" button submits from the main page.
+            _ = try await sendAuthenticated(.init(.post,
+                "/CustomApp/set.cgi?x=InternetGatewayDevice.X_HW_DEBUG.SMP.DM.ResetBoard&RequestFile=../CustomApp/mainpage.asp",
+                form: [("x.X_HW_Token", token)], ajax: false))
+        } catch let error as URLError where [.networkConnectionLost, .timedOut, .cancelled].contains(error.code) {
+            // The router answered the token request just before this, so a lost reply points to the restart
+            // rather than to an unreachable router. Losing Wi-Fi to the restart also cancels the request;
+            // only the caller cancelling is a failure.
+            try Task.checkCancellation()
+        }
         await invalidateSession()
         resetTrafficCounterBaseline()
     }

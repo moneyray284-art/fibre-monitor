@@ -263,11 +263,13 @@ public struct MainTabView: View {
         liveTrafficTask = nil
         liveTrafficID = nil
         let taskID = UUID()
+        let backgroundTime = BackgroundTimeAssertion(name: "Router logout")
         foregroundCleanupID = taskID
         foregroundCleanupTask = Task { @MainActor in
             await preparation?.value
             await liveTraffic?.value
             if scenePhase != .active { await viewModel.endForegroundSession() }
+            backgroundTime.end()
             if foregroundCleanupID == taskID {
                 foregroundCleanupTask = nil
                 foregroundCleanupID = nil

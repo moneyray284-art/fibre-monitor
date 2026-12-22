@@ -43,6 +43,13 @@ public struct DashboardView: View {
                             )
                         }
 
+                        if viewModel.isTrafficUnavailable, viewModel.isConnected {
+                            NetworkStatusBanner(
+                                message: "Connected, but this router isn't sharing its live speed and data usage",
+                                symbol: "speedometer"
+                            )
+                        }
+
                         if let err = viewModel.errorMessage, !viewModel.isLoggedOut, viewModel.isConnectedToWiFi {
                             ErrorBanner(
                                 message: err,
@@ -486,7 +493,7 @@ private struct RouterHeaderCard: View {
         case .temporarilyLocked:
             return "Login paused"
         case .invalidCredentials:
-            return "Login rejected"
+            return "Login failed"
         case .offline:
             return "Offline"
         }

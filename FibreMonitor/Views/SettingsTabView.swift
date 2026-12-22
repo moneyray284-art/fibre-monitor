@@ -261,6 +261,11 @@ public struct SettingsTabView: View {
                 Label("Diagnostics (Ping & Traceroute)", systemImage: "stethoscope")
             }
             NavigationLink {
+                ConnectionReportScreen(viewModel: viewModel)
+            } label: {
+                Label("Connection Report", systemImage: "doc.text.magnifyingglass")
+            }
+            NavigationLink {
                 LanScreen(viewModel: viewModel)
             } label: {
                 Label("Home Network (LAN & DHCP)", systemImage: "network")
@@ -700,6 +705,53 @@ private struct DiagnosticsScreen: View {
         .navigationTitle("Diagnostics")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
+    }
+}
+
+private struct ConnectionReportScreen: View {
+    let viewModel: MonitorViewModel
+    @State private var report: String?
+    @State private var isCopied = false
+
+    var body: some View {
+        Form {
+            Section {
+                if let report {
+                    Button {
+                        UIPasteboard.general.string = report
+                        Haptics.impact(.light)
+                        isCopied = true
+                    } label: {
+                        Label(isCopied ? "Copied" : "Copy Report", systemImage: isCopied ? "checkmark" : "doc.on.doc")
+                    }
+                    ShareLink(item: report) {
+                        Label("Share Report", systemImage: "square.and.arrow.up")
+                    }
+                } else {
+                    HStack(spacing: 10) {
+                        ProgressView()
+                        Text("Checking the router…")
+                    }
+                }
+            } footer: {
+                Text("Send this when a router doesn't work with LinkWave. It leaves out passwords, device names and Wi-Fi names.")
+            }
+
+            if let report {
+                Section("Report") {
+                    Text(report)
+                        .font(.caption.monospaced())
+                        .textSelection(.enabled)
+                }
+            }
+        }
+        .linkWaveThemedListSurface()
+        .linkWaveText(.primary)
+        .liquidGlassScrollEdges()
+        .navigationTitle("Connection Report")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.hidden, for: .tabBar)
+        .task { report = await viewModel.makeConnectionReport() }
     }
 }
 

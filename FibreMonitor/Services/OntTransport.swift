@@ -65,6 +65,9 @@ public extension OntTransport {
 public final class URLSessionOntTransport: OntTransport, @unchecked Sendable {
     public var requiresWiFiForRouterRequests: Bool { true }
 
+    /// `userInfo` key holding the HTTP status of a `badServerResponse` error.
+    static let statusCodeKey = "LinkWaveHTTPStatusCode"
+
     private let session: URLSession
     private let cookies: HTTPCookieStorage
 
@@ -117,7 +120,10 @@ public final class URLSessionOntTransport: OntTransport, @unchecked Sendable {
         }
         let (data, response) = try await session.data(for: r)
         if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-            throw URLError(.badServerResponse)
+            if http.statusCode == 404 {
+                throw OntError.pageUnavailable(request.path.components(separatedBy: "?")[0])
+            }
+            throw URLError(.badServerResponse, userInfo: [Self.statusCodeKey: http.statusCode])
         }
         return String(decoding: data, as: UTF8.self)
     }

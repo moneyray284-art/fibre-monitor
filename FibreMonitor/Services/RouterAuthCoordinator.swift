@@ -32,6 +32,9 @@ public actor RouterAuthCoordinator {
         if case .invalidCredentials? = authFailure {
             throw OntError.loginRejected
         }
+        if case .loginNotRecognized? = authFailure {
+            throw OntError.loginNotRecognized
+        }
         if case .temporarilyLocked(let retryAt)? = authFailure {
             if Date() < retryAt { throw OntError.loginTemporarilyLocked }
             authFailure = nil
@@ -45,22 +48,18 @@ public actor RouterAuthCoordinator {
 
         let loginCredentials = credentials
         let startGeneration = sessionGeneration
-        let task = Task { try await self.performLogin(using: loginCredentials) }
+        let task = Task<Void, Error> {
+            try await self.performLogin(using: loginCredentials)
+            try self.completeLogin(startedIn: startGeneration)
+        }
         loginTask = task
         do {
             try await task.value
-            guard !isUpdatingCredentials, sessionGeneration == startGeneration else {
-                throw CancellationError()
-            }
-            loginTask = nil
-            isAuthenticated = true
-            credentialsPreviouslyValidated = true
-            sessionGeneration &+= 1
-            authFailure = nil
             return detectedIdentity
         } catch {
+            // A finished attempt left here would make later requests skip logging in.
+            if loginTask == task { loginTask = nil }
             if sessionGeneration == startGeneration {
-                loginTask = nil
                 if !isUpdatingCredentials, let ontError = error as? OntError {
                     switch ontError {
                     case .loginTemporarilyLocked:
@@ -69,6 +68,10 @@ public actor RouterAuthCoordinator {
                         authFailure = credentialsPreviouslyValidated
                             ? .temporarilyLocked(retryAt: Date().addingTimeInterval(5))
                             : .invalidCredentials
+                    case .loginNotRecognized:
+                        authFailure = credentialsPreviouslyValidated
+                            ? .temporarilyLocked(retryAt: Date().addingTimeInterval(5))
+                            : .loginNotRecognized
                     default:
                         break
                     }
@@ -76,6 +79,18 @@ public actor RouterAuthCoordinator {
             }
             throw error
         }
+    }
+
+    /// Runs as the last step of the login task, so every request waiting for it resumes in the new session.
+    private func completeLogin(startedIn startGeneration: UInt64) throws {
+        guard !isUpdatingCredentials, sessionGeneration == startGeneration else {
+            throw CancellationError()
+        }
+        loginTask = nil
+        isAuthenticated = true
+        credentialsPreviouslyValidated = true
+        sessionGeneration &+= 1
+        authFailure = nil
     }
 
     public func currentFailure() -> RouterAuthFailure? {
@@ -149,9 +164,11 @@ public actor RouterAuthCoordinator {
         isUpdatingCredentials = false
     }
 
+    /// Ends the session a request failed in. While a login is still running there is no session to end, and a
+    /// late failure from the previous one must not cancel that login.
     @discardableResult
     public func invalidateSession(ifGeneration generation: UInt64) async -> Bool {
-        guard sessionGeneration == generation else { return false }
+        guard isAuthenticated, sessionGeneration == generation else { return false }
         markSessionInvalid()
         await resetRouterCookies()
         return true
@@ -191,16 +208,13 @@ public actor RouterAuthCoordinator {
 
         // Token and login requests are deliberately sequential and use this transport's
         // single URLSession cookie store.
-        let token = HuaweiJs.clean(try await transport.send(
-            .init(.post, "/asp/GetRandCount.asp"),
-            host: credentials.host
-        ))
+        let token = HuaweiJs.clean(try await sendLogin(.init(.post, "/asp/GetRandCount.asp"), host: credentials.host))
         guard !token.isEmpty, !token.contains("<") else {
             // Some firmware returns an empty or HTML body while its login service is busy.
             throw OntError.loginTemporarilyLocked
         }
 
-        let reply = try await transport.send(.init(.post, "/login.cgi", form: [
+        let reply = try await sendLogin(.init(.post, "/login.cgi", form: [
             ("UserName", credentials.username),
             ("PassWord", Data(credentials.password.utf8).base64EncodedString()),
             ("Language", "english"),
@@ -208,25 +222,64 @@ public actor RouterAuthCoordinator {
         ], ajax: false), host: credentials.host)
 
         guard reply.contains("index.asp") else {
-            if Self.looksLikeTemporaryLockout(reply) {
-                throw OntError.loginTemporarilyLocked
-            }
-            throw OntError.loginRejected
+            detectedIdentity = try await identityAfterUnfamiliarReply(reply, host: credentials.host)
+            return
         }
 
         if let indexText = try? await transport.send(
             .init(.get, "/index.asp", ajax: false),
             host: credentials.host
-        ) {
-            let model = HuaweiJs.stringVar("ProductName", in: indexText)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let cfg = HuaweiJs.stringVar("CfgMode", in: indexText)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            if model?.isEmpty == false || cfg?.isEmpty == false {
-                detectedIdentity = HuaweiOntClient.RouterIdentity(
-                    model: model?.isEmpty == false ? model : nil,
-                    cfgMode: cfg?.isEmpty == false ? cfg : nil
-                )
-            }
+        ), let identity = Self.identity(in: indexText) {
+            detectedIdentity = identity
         }
+    }
+
+    /// Sends a login request. A router without that page has a different login, which isn't a wrong password.
+    private func sendLogin(_ request: OntRequest, host: String) async throws -> String {
+        do {
+            return try await transport.send(request, host: host)
+        } catch OntError.pageUnavailable(_) {
+            throw OntError.loginNotRecognized
+        }
+    }
+
+    /// The usual reply to a correct password names `index.asp`. For any other reply, the main page shows
+    /// whether a session was opened anyway; without that proof this throws what most likely went wrong.
+    private func identityAfterUnfamiliarReply(_ reply: String, host: String) async throws -> HuaweiOntClient.RouterIdentity {
+        if Self.looksLikeTemporaryLockout(reply) { throw OntError.loginTemporarilyLocked }
+        if HuaweiOntClient.looksLikeLoginPage(reply) { throw OntError.loginRejected }
+
+        let index: String
+        do {
+            index = try await transport.send(.init(.get, "/index.asp", ajax: false), host: host)
+        } catch let error as URLError where error.code != .badServerResponse && error.code != .fileDoesNotExist {
+            throw error
+        } catch {
+            index = ""
+        }
+        if !HuaweiOntClient.looksLikeLoginPage(index), let identity = Self.identity(in: index) {
+            // Only a real session gets a token. Without this check, a public main page would look like a login
+            // and every later request would try the password again.
+            let token = (try? await transport.send(.init(.post, "/html/ssmp/common/GetRandToken.asp"), host: host))
+                .map(HuaweiJs.clean) ?? ""
+            if !token.isEmpty, !token.contains("<") { return identity }
+        }
+
+        // Sending the browser back to the start page is how a wrong password usually ends.
+        let target = HuaweiJs.stringVar("pageName", in: reply)?.lowercased()
+        let returnsToLogin = target == "/" || target?.contains("login") == true
+        throw returnsToLogin || HuaweiOntClient.looksLikeLoginPage(index)
+            ? OntError.loginRejected
+            : OntError.loginNotRecognized
+    }
+
+    private static func identity(in page: String) -> HuaweiOntClient.RouterIdentity? {
+        func value(_ name: String) -> String? {
+            let text = HuaweiJs.stringVar(name, in: page)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return text.isEmpty ? nil : text
+        }
+        let identity = HuaweiOntClient.RouterIdentity(model: value("ProductName"), cfgMode: value("CfgMode"))
+        return identity.model == nil && identity.cfgMode == nil ? nil : identity
     }
 
     private static func looksLikeTemporaryLockout(_ response: String) -> Bool {

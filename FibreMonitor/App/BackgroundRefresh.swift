@@ -125,6 +125,7 @@ enum LinkWaveBackgroundRefresh {
                 download: download,
                 upload: upload,
                 source: traffic.cumulativeCounterSource,
+                interface: traffic.cumulativeCounterInterface,
                 for: profile.id,
                 at: sampledAt
             )

@@ -8,6 +8,13 @@ final class HuaweiJsTests: XCTestCase {
         XCTAssertEqual(HuaweiJs.unescape("\\u00e9t\\u00e9"), "été")
     }
 
+    func testIsSameTextAcceptsByteEscapedUtf8() {
+        XCTAssertTrue(HuaweiJs.isSameText("Studio", as: "Studio"))
+        XCTAssertTrue(HuaweiJs.isSameText(HuaweiJs.unescape("Caf\\xc3\\xa9"), as: "Café"))
+        XCTAssertFalse(HuaweiJs.isSameText("Studio", as: "Studio 2"))
+        XCTAssertFalse(HuaweiJs.isSameText("", as: "Café"))
+    }
+
     func testInstancesHandleCommasQuotesAndBareTokens() {
         let text = #"x = new Array(new Foo("a,b","c\"d", 12, null),new Foo('e',"f"),null);"#
         XCTAssertEqual(HuaweiJs.instances(of: "Foo", in: text), [["a,b", "c\"d", "12", "null"], ["e", "f"]])
@@ -182,6 +189,69 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(second.history.count, 1)
     }
 
+    func testReconnectOn32BitCountersIsNotReportedAsTraffic() async throws {
+        let t = router()
+        t.on("/html/bbsp/common/get_wan_list_pppwanstat.asp",
+             Fixtures.pppStats(sent: "2600000000", received: "3000000000"),
+             Fixtures.pppStats(sent: "20000", received: "50000"),
+             Fixtures.pppStats(sent: "270000", received: "2550000"))
+        let client = HuaweiOntClient(credentials: creds, transport: t)
+        let start = Date()
+        _ = try await client.pollTraffic(now: start)
+        let restarted = try await client.pollTraffic(now: start.addingTimeInterval(2))
+        XCTAssertEqual(restarted.downloadMbps, 0)
+        XCTAssertEqual(restarted.peakDownloadMbps, 0)
+        XCTAssertTrue(restarted.history.isEmpty)
+        let next = try await client.pollTraffic(now: start.addingTimeInterval(4))
+        XCTAssertEqual(next.downloadMbps, 10, accuracy: 0.0001)
+        XCTAssertEqual(next.uploadMbps, 1, accuracy: 0.0001)
+    }
+
+    func testSingle32BitWrapStillCountsAsTraffic() async throws {
+        let t = router()
+        t.on("/html/bbsp/common/get_wan_list_pppwanstat.asp",
+             Fixtures.pppStats(sent: "1000", received: "4294967000"),
+             Fixtures.pppStats(sent: "251000", received: "2499704"))
+        let client = HuaweiOntClient(credentials: creds, transport: t)
+        let start = Date()
+        _ = try await client.pollTraffic(now: start)
+        let wrapped = try await client.pollTraffic(now: start.addingTimeInterval(2))
+        XCTAssertEqual(wrapped.downloadMbps, 10, accuracy: 0.0001)
+        XCTAssertEqual(wrapped.uploadMbps, 1, accuracy: 0.0001)
+    }
+
+    func testRebootTreatsALostReplyAsSent() async throws {
+        for code in [URLError.Code.networkConnectionLost, .timedOut, .cancelled] {
+            let t = router()
+            t.failNext("/CustomApp/set.cgi", with: URLError(code))
+            let client = HuaweiOntClient(credentials: creds, transport: t)
+            try await client.reboot()
+            XCTAssertEqual(t.paths().filter { $0 == "/CustomApp/set.cgi" }.count, 1)
+        }
+    }
+
+    func testRebootFailsWhenTheRequestWasNeverSent() async {
+        let t = router()
+        t.failNext("/html/ssmp/common/GetRandToken.asp", with: URLError(.timedOut))
+        let client = HuaweiOntClient(credentials: creds, transport: t)
+        do { try await client.reboot(); XCTFail("expected a timeout") } catch {
+            XCTAssertEqual((error as? URLError)?.code, .timedOut)
+        }
+        XCTAssertFalse(t.paths().contains("/CustomApp/set.cgi"))
+    }
+
+    func testCancelledRequestDoesNotLogIn() async {
+        let t = router()
+        let client = HuaweiOntClient(credentials: creds, transport: t)
+        let request = Task {
+            while !Task.isCancelled { await Task.yield() }
+            _ = try await client.fetchDevices()
+        }
+        request.cancel()
+        _ = await request.result
+        XCTAssertTrue(t.requests.isEmpty)
+    }
+
     func testRebootAndLogoutUseFreshToken() async throws {
         let t = router()
         t.on("/CustomApp/set.cgi", "")
@@ -344,6 +414,10 @@ final class RouterPagesTests: XCTestCase {
             XCTFail("expected permission denied")
         } catch {
             XCTAssertEqual(error as? OntError, .wifiModificationNotAllowed)
+            // The same refusal covers the main networks, so it must not talk about extra ones.
+            let message = (error as? OntError)?.errorDescription ?? ""
+            XCTAssertTrue(message.contains("refused this Wi-Fi change"), message)
+            XCTAssertFalse(message.contains("extra"), message)
         }
     }
 }

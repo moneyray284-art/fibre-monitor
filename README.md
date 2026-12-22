@@ -6,7 +6,7 @@ iPhone app for **Huawei OptiXstar HG8145X6** fibre routers (ONTs) across firmwar
 - **Dashboard:** live download/upload speed with a 60-second sparkline, optical Rx power range bar (`Good` / `Weak` / `Bad` / `Too strong`) and PON state, WAN connection details (PPPoE/IPoE, CGNAT flag, uptime, gateway, DNS), conditional ONT uptime / Tx laser power / CPU & memory load when reported by the firmware, and confirmed router restart
 - **Clients:** searchable online/offline device list with Wi-Fi band or LAN port badges, live per-device traffic rates (when non-zero), DHCP vendor & lease details, **Rename on Router** (`UserDevAlias`), local iPhone-only nicknames, and offline device removal
 - **Wi-Fi:** 2.4 GHz / 5 GHz radio switches (with connected-radio & last-radio safeguards), on-demand QR join code generation and passphrase reveal/copy (never saved on disk), and WPA2-PSK SSID & password editing (other security modes direct to the router's web page) with typed SSID confirmation
-- **Tools & LAN:** built-in router Ping / Traceroute diagnostics, LAN / DHCP pool & secondary subnet inspection, and explicit session logout
+- **Tools & LAN:** built-in router Ping / Traceroute diagnostics, LAN / DHCP pool & secondary subnet inspection, explicit session logout, and a **Connection Report** (Settings) that describes how an unsupported router answers, without passwords, device names or Wi-Fi names
 
 Native SwiftUI, iOS 16+, with system Liquid Glass on iOS 26+.
 

@@ -30,6 +30,8 @@ public struct TrafficState: Equatable, Sendable {
     public var cumulativeUploadBytes: UInt64?
     /// Identifies which router counter produced the cumulative totals above.
     public var cumulativeCounterSource: TrafficCounterSource?
+    /// The WAN connection they belong to, or nil for the first one listed, which is all older versions read.
+    public var cumulativeCounterInterface: String?
 }
 
 public struct DataUsageSummary: Equatable, Sendable {
@@ -344,14 +346,19 @@ public struct WlanMacBlacklistState: Equatable, Sendable {
 
 public enum RouterAuthFailure: Equatable, Sendable {
     case invalidCredentials
+    /// The router answers its login differently from the firmware this app knows.
+    case loginNotRecognized
     case temporarilyLocked(retryAt: Date)
 }
 
 public enum OntError: LocalizedError, Equatable, Sendable {
     case notConfigured
     case loginRejected
+    case loginNotRecognized
     case loginTemporarilyLocked
     case sessionExpired
+    /// The router has no such page, or answers it with something else even right after a login.
+    case pageUnavailable(String)
     case badResponse(String)
     case lastRadio
     case notConfirmed
@@ -371,11 +378,15 @@ public enum OntError: LocalizedError, Equatable, Sendable {
         case .notConfigured:
             return "Enter the router password in Settings."
         case .loginRejected:
-            return "The router rejected the login. Check the username and password in Settings. After several wrong attempts the router locks logins for a few minutes."
+            return "The router rejected the login. Check the username as well as the password in Settings: it isn't \"root\" on every router. After several wrong attempts the router locks logins for a few minutes."
+        case .loginNotRecognized:
+            return "This router's login works differently from the ones LinkWave knows, so your password may be right. Settings > Connection Report shows what the router answered."
         case .loginTemporarilyLocked:
-            return "Router login temporarily locked — retrying in 60s"
+            return "The router isn't accepting logins right now. Retrying soon."
         case .sessionExpired:
             return "The router ended the session."
+        case .pageUnavailable(let page):
+            return "This router doesn't offer a page that LinkWave needs (\(page))."
         case .badResponse(let what):
             return "Unexpected response from the router (\(what))."
         case .lastRadio:
@@ -391,7 +402,7 @@ public enum OntError: LocalizedError, Equatable, Sendable {
         case .invalidWifiPassword:
             return "Wi-Fi password must be 8 to 63 printable ASCII characters."
         case .wifiModificationNotAllowed:
-            return "Your router account doesn't allow modifying extra Wi-Fi networks on this firmware."
+            return "The router refused this Wi-Fi change. The account LinkWave logs in with may not be allowed to make it."
         case .wifiWriteRejected(let message):
             return message
         case .unsupportedWifiSecurity(let mode):
@@ -401,7 +412,7 @@ public enum OntError: LocalizedError, Equatable, Sendable {
         case .macFilterPolicyConflict:
             return "The router has existing access-control entries under a different policy. Clear those entries in router settings before enabling the blacklist."
         case .notConfirmed:
-            return "Sent, but the router hasn't confirmed the change yet. If this iPhone was on that band, reconnect to Wi-Fi and refresh."
+            return "Sent, but the router hasn't confirmed the change yet. If this iPhone lost Wi-Fi, reconnect, then refresh to check."
         }
     }
 }

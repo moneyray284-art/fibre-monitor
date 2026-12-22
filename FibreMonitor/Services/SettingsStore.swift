@@ -337,6 +337,7 @@ public final class SettingsStore: ObservableObject {
         var lastDownloadCounter: UInt64?
         var lastUploadCounter: UInt64?
         var lastCounterSource: TrafficCounterSource?
+        var lastCounterInterface: String?
         var totalDownloadBytes: UInt64 = 0
         var totalUploadBytes: UInt64 = 0
         var days: [String: Day] = [:]
@@ -353,7 +354,8 @@ public final class SettingsStore: ObservableObject {
         init() { }
 
         private enum CodingKeys: String, CodingKey {
-            case lastDownloadCounter, lastUploadCounter, lastCounterSource, totalDownloadBytes, totalUploadBytes, days
+            case lastDownloadCounter, lastUploadCounter, lastCounterSource, lastCounterInterface
+            case totalDownloadBytes, totalUploadBytes, days
             case chartStartDayKey, lastCounterSampleAt, lastSuccessfulSyncAt, observedDayKeys
             case incompleteDayKeys, partialTrackingVersion, lastConnectionObservationAt, connectionInterruptions
         }
@@ -363,6 +365,7 @@ public final class SettingsStore: ObservableObject {
             lastDownloadCounter = try? values.decodeIfPresent(UInt64.self, forKey: .lastDownloadCounter)
             lastUploadCounter = try? values.decodeIfPresent(UInt64.self, forKey: .lastUploadCounter)
             lastCounterSource = try? values.decodeIfPresent(TrafficCounterSource.self, forKey: .lastCounterSource)
+            lastCounterInterface = try? values.decodeIfPresent(String.self, forKey: .lastCounterInterface)
             totalDownloadBytes = (try? values.decodeIfPresent(UInt64.self, forKey: .totalDownloadBytes)) ?? 0
             totalUploadBytes = (try? values.decodeIfPresent(UInt64.self, forKey: .totalUploadBytes)) ?? 0
             days = (try? values.decodeIfPresent([String: Day].self, forKey: .days)) ?? [:]
@@ -762,6 +765,7 @@ public final class SettingsStore: ObservableObject {
             usage.lastDownloadCounter = nil
             usage.lastUploadCounter = nil
             usage.lastCounterSource = nil
+            usage.lastCounterInterface = nil
             usageByProfile[updated.id.uuidString] = usage
             saveUsage()
         }
@@ -819,6 +823,7 @@ public final class SettingsStore: ObservableObject {
         download: UInt64,
         upload: UInt64,
         source: TrafficCounterSource? = nil,
+        interface: String? = nil,
         for profileId: UUID,
         at date: Date = Date()
     ) {
@@ -862,6 +867,7 @@ public final class SettingsStore: ObservableObject {
             usage.lastDownloadCounter = download
             usage.lastUploadCounter = upload
             usage.lastCounterSource = source
+            usage.lastCounterInterface = interface
             // The initial counter read is only a baseline; it does not reveal earlier traffic today.
             incompleteDays.insert(dayKey)
             usage.observedDayKeys = observedDays.sorted()
@@ -886,10 +892,12 @@ public final class SettingsStore: ObservableObject {
             counterSourceChanged = false
         }
 
-        if counterSourceChanged {
+        // Each WAN connection counts separately, so another one's counters start a new baseline too.
+        if counterSourceChanged || usage.lastCounterInterface != interface {
             usage.lastDownloadCounter = download
             usage.lastUploadCounter = upload
-            usage.lastCounterSource = source
+            usage.lastCounterSource = source ?? usage.lastCounterSource
+            usage.lastCounterInterface = interface
             usage.observedDayKeys = observedDays.sorted()
             usage.incompleteDayKeys = incompleteDays.sorted()
             usage.partialTrackingVersion = 2
@@ -899,7 +907,10 @@ public final class SettingsStore: ObservableObject {
             return
         }
 
-        let allow32BitWrap = (effectiveSource == nil || effectiveSource == .wan32)
+        // A reconnect restarts both counters together. Reading that as two 32-bit wraps would add gigabytes
+        // that were never transferred.
+        let didRestart = download < previousDownload && upload < previousUpload
+        let allow32BitWrap = (effectiveSource == nil || effectiveSource == .wan32) && !didRestart
         let downloadDelta = Self.usageCounterDelta(previous: previousDownload, current: download, allow32BitWrap: allow32BitWrap)
         let uploadDelta = Self.usageCounterDelta(previous: previousUpload, current: upload, allow32BitWrap: allow32BitWrap)
         if Self.counterDidReset(previous: previousDownload, current: download, allow32BitWrap: allow32BitWrap)
@@ -998,6 +1009,7 @@ public final class SettingsStore: ObservableObject {
             reset.lastDownloadCounter = lastDown
             reset.lastUploadCounter = lastUp
             reset.lastCounterSource = existing.lastCounterSource
+            reset.lastCounterInterface = existing.lastCounterInterface
             reset.lastCounterSampleAt = date
             reset.observedDayKeys = [todayKey]
             reset.incompleteDayKeys = [todayKey]

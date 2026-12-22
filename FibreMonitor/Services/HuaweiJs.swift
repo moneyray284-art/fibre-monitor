@@ -47,6 +47,14 @@ public enum HuaweiJs {
         return out
     }
 
+    /// True when `reported`, read back from the router, is the text that was sent to it.
+    /// Firmware that escapes each UTF-8 byte (`\xc3\xa9`) reads back as one character per byte.
+    static func isSameText(_ reported: String, as sent: String) -> Bool {
+        if reported == sent { return true }
+        let bytes = reported.unicodeScalars.compactMap { UInt8(exactly: $0.value) }
+        return bytes.count == reported.unicodeScalars.count && String(decoding: bytes, as: UTF8.self) == sent
+    }
+
     /// Parameter names of every `function Name(a, b, c)` in the text.
     public static func definitions(in text: String) -> [String: [String]] {
         var result: [String: [String]] = [:]

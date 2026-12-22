@@ -35,7 +35,7 @@ final class UsageHistoryPartialTests: XCTestCase {
         let firstMorning = calendar.date(bySettingHour: 8, minute: 0, second: 0, of: firstDay)!
         let firstEvening = calendar.date(bySettingHour: 16, minute: 0, second: 0, of: firstDay)!
         let yesterdayMorning = calendar.date(bySettingHour: 8, minute: 0, second: 0, of: yesterday)!
-        let todaySample = Date().addingTimeInterval(-2)
+        let todaySample = Date()
 
         settings.recordTrafficCounters(download: 1_000, upload: 2_000, for: profile.id, at: firstMorning)
         settings.recordTrafficCounters(download: 1_500, upload: 2_500, for: profile.id, at: firstEvening)
@@ -153,8 +153,9 @@ final class UsageHistoryPartialTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
 
         let calendar = Calendar.current
-        let today = calendar.startOfDay(for: Date())
-        let firstDay = calendar.date(byAdding: .day, value: -5, to: today)!
+        // Last month always has these days, while early in a month the current one doesn't.
+        let thisMonth = calendar.dateInterval(of: .month, for: Date())!.start
+        let firstDay = calendar.date(byAdding: .month, value: -1, to: thisMonth)!
 
         for offset in 0 ... 4 {
             let day = calendar.date(byAdding: .day, value: offset, to: firstDay)!
@@ -173,7 +174,7 @@ final class UsageHistoryPartialTests: XCTestCase {
 
         let forecast = NetworkInsightsAnalyzer.forecast(
             history: history,
-            selectedMonth: today,
+            selectedMonth: firstDay,
             todayDownloadBytes: 0,
             todayUploadBytes: 0,
             now: Date(),
@@ -249,10 +250,11 @@ final class UsageHistoryPartialTests: XCTestCase {
         let (defaults, suite, settings, profile) = makeStore()
         defer { defaults.removePersistentDomain(forName: suite) }
 
+        // Counted samples share one time, so they all fall on today even just after midnight.
         let now = Date()
         // Legacy 32-bit baseline + 500 MB downloaded today.
         settings.recordTrafficCounters(download: 3_400_000_000, upload: 1_000_000_000, for: profile.id, at: now.addingTimeInterval(-3600))
-        settings.recordTrafficCounters(download: 3_900_000_000, upload: 1_050_000_000, for: profile.id, at: now.addingTimeInterval(-1800))
+        settings.recordTrafficCounters(download: 3_900_000_000, upload: 1_050_000_000, for: profile.id, at: now)
         XCTAssertEqual(settings.dataUsageSummary.todayDownloadBytes, 500_000_000)
         XCTAssertEqual(settings.dataUsageSummary.todayUploadBytes, 50_000_000)
 
@@ -262,7 +264,7 @@ final class UsageHistoryPartialTests: XCTestCase {
             upload: 8_000_000_000,
             source: .gponOptic64,
             for: profile.id,
-            at: now.addingTimeInterval(-600)
+            at: now
         )
         XCTAssertEqual(settings.dataUsageSummary.todayDownloadBytes, 500_000_000)
         XCTAssertEqual(settings.dataUsageSummary.todayUploadBytes, 50_000_000)
@@ -306,6 +308,43 @@ final class UsageHistoryPartialTests: XCTestCase {
     }
 
     @MainActor
+    func testWan32ReconnectIsNotCountedAsA32BitWrap() {
+        let (defaults, suite, settings, profile) = makeStore()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let now = Date()
+        settings.recordTrafficCounters(
+            download: 3_000_000_000,
+            upload: 2_600_000_000,
+            source: .wan32,
+            for: profile.id,
+            at: now.addingTimeInterval(-600)
+        )
+        settings.recordTrafficCounters(download: 50_000, upload: 20_000, source: .wan32, for: profile.id, at: now)
+        // Only the bytes since the reconnect, not the ~1.3 GB and ~1.7 GB that two wraps would mean.
+        XCTAssertEqual(settings.dataUsageSummary.todayDownloadBytes, 50_000)
+        XCTAssertEqual(settings.dataUsageSummary.todayUploadBytes, 20_000)
+    }
+
+    @MainActor
+    func testWan32SingleWrapIsStillCounted() {
+        let (defaults, suite, settings, profile) = makeStore()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let now = Date()
+        settings.recordTrafficCounters(
+            download: 4_294_000_000,
+            upload: 1_000_000,
+            source: .wan32,
+            for: profile.id,
+            at: now.addingTimeInterval(-600)
+        )
+        settings.recordTrafficCounters(download: 1_032_704, upload: 2_000_000, source: .wan32, for: profile.id, at: now)
+        XCTAssertEqual(settings.dataUsageSummary.todayDownloadBytes, 2_000_000)
+        XCTAssertEqual(settings.dataUsageSummary.todayUploadBytes, 1_000_000)
+    }
+
+    @MainActor
     func testTransientWan32ReadingNeverOverwrites64BitBaseline() {
         let (defaults, suite, settings, profile) = makeStore()
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -342,6 +381,7 @@ final class UsageHistoryPartialTests: XCTestCase {
         let (defaults, suite, settings, profile) = makeStore()
         defer { defaults.removePersistentDomain(forName: suite) }
 
+        // Counted samples share one time, so they all fall on today even just after midnight.
         let now = Date()
         settings.recordTrafficCounters(
             download: 10_000_000_000,
@@ -355,7 +395,7 @@ final class UsageHistoryPartialTests: XCTestCase {
             upload: 1_100_000_000,
             source: .gponOptic64,
             for: profile.id,
-            at: now.addingTimeInterval(-1800)
+            at: now
         )
         XCTAssertEqual(settings.dataUsageSummary.todayDownloadBytes, 1_000_000_000)
 
@@ -369,7 +409,7 @@ final class UsageHistoryPartialTests: XCTestCase {
             upload: 20_000_000_000,
             source: .gponOptic64,
             for: profile.id,
-            at: now.addingTimeInterval(-600)
+            at: now
         )
         XCTAssertEqual(settings.dataUsageSummary.todayDownloadBytes, 1_000_000_000)
 
@@ -426,11 +466,13 @@ final class UsageHistoryPartialTests: XCTestCase {
         let profile = settings.addProfile(RouterProfile.mtnTemplate(), password: "test-password")
 
         let calendar = Calendar.current
-        let now = Date()
-        let today = calendar.startOfDay(for: now)
+        // The last sample is taken now, so it counts towards today even when the test runs around midnight.
+        let postResetSampleAt = Date()
+        let resetDate = postResetSampleAt.addingTimeInterval(-15)
+        let today = calendar.startOfDay(for: postResetSampleAt)
         let yesterday = try XCTUnwrap(calendar.date(byAdding: .day, value: -1, to: today))
         let yesterdayMorning = try XCTUnwrap(calendar.date(bySettingHour: 9, minute: 0, second: 0, of: yesterday))
-        let lastSampleAt = now.addingTimeInterval(-10)
+        let lastSampleAt = resetDate.addingTimeInterval(-10)
 
         settings.recordTrafficCounters(download: 1_000, upload: 500, for: profile.id, at: yesterdayMorning)
         settings.recordTrafficCounters(download: 5_000, upload: 2_500, for: profile.id, at: lastSampleAt)
@@ -440,7 +482,6 @@ final class UsageHistoryPartialTests: XCTestCase {
         XCTAssertTrue(settings.hasActiveProfileStatistics)
         XCTAssertEqual(settings.connectionHistory.count, 1)
 
-        let resetDate = now
         settings.resetUsageStatistics(for: profile.id, at: resetDate)
 
         XCTAssertEqual(settings.dataUsageSummary.todayDownloadBytes, 0)
@@ -459,7 +500,6 @@ final class UsageHistoryPartialTests: XCTestCase {
         XCTAssertEqual(relaunched.dataUsageSummary.totalDownloadBytes, 0)
         XCTAssertFalse(relaunched.hasActiveProfileStatistics)
 
-        let postResetSampleAt = resetDate.addingTimeInterval(15)
         relaunched.recordTrafficCounters(download: 5_600, upload: 2_800, for: profile.id, at: postResetSampleAt)
 
         XCTAssertEqual(relaunched.dataUsageSummary.todayDownloadBytes, 600)
@@ -487,7 +527,10 @@ final class UsageHistoryPartialTests: XCTestCase {
         let profileA = settings.addProfile(RouterProfile.mtnTemplate(), password: "test-password-a")
         let profileB = settings.addProfile(RouterProfile.mtnTemplate(), password: "test-password-b", select: false)
 
-        let resetDate = Date()
+        // The last sample is taken now, so it counts towards today even when the test runs around midnight.
+        let secondPostResetAt = Date()
+        let firstPostResetAt = secondPostResetAt.addingTimeInterval(-10)
+        let resetDate = firstPostResetAt.addingTimeInterval(-5 * 60)
         let staleSampleAt = resetDate.addingTimeInterval(-4 * 60 * 60)
 
         settings.recordTrafficCounters(download: 1_000, upload: 500, for: profileA.id, at: staleSampleAt.addingTimeInterval(-60))
@@ -500,12 +543,11 @@ final class UsageHistoryPartialTests: XCTestCase {
         XCTAssertFalse(settings.hasStatistics(for: profileA.id))
         XCTAssertTrue(settings.hasStatistics(for: profileB.id))
 
-        let firstPostResetAt = resetDate.addingTimeInterval(5 * 60)
         settings.recordTrafficCounters(download: 50_000_000, upload: 25_000_000, for: profileA.id, at: firstPostResetAt)
         XCTAssertEqual(settings.dataUsageSummary.todayDownloadBytes, 0)
         XCTAssertEqual(settings.dataUsageSummary.totalDownloadBytes, 0)
 
-        settings.recordTrafficCounters(download: 50_001_000, upload: 25_000_400, for: profileA.id, at: firstPostResetAt.addingTimeInterval(10))
+        settings.recordTrafficCounters(download: 50_001_000, upload: 25_000_400, for: profileA.id, at: secondPostResetAt)
         XCTAssertEqual(settings.dataUsageSummary.todayDownloadBytes, 1_000)
         XCTAssertEqual(settings.dataUsageSummary.todayUploadBytes, 400)
         XCTAssertEqual(settings.dataUsageSummary.totalDownloadBytes, 1_000)

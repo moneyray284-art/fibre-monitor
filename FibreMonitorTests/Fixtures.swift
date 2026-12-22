@@ -35,6 +35,27 @@ enum Fixtures {
     }
     """
 
+    static let managementWan = "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1"
+
+    /// A connected management (TR-069) WAN listed before the internet one.
+    static func managedWanList(internet domain: String, status: String = "Connected") -> String {
+        let type = domain.contains("WANIPConnection") ? "WanIP" : "WanPPP"
+        return """
+        function() {
+          function WanPPP(domain,ConnectionStatus,IPAddress,ServiceList) { this.domain = domain; }
+          function WanIP(domain,ConnectionStatus,IPAddress,ServiceList) { this.domain = domain; }
+          return new Array(new WanPPP("\(managementWan)","Connected","10\\x2e1\\x2e1\\x2e2","TR069"),new \(type)("\(domain)","\(status)","","INTERNET"),null);
+        }
+        """
+    }
+
+    static func wanStats(_ counters: (domain: String, sent: Int, received: Int)...) -> String {
+        let records = counters.map {
+            "new WaninfoStats(\"\($0.domain).Stats\",\"\($0.sent)\",\"\($0.received)\",\"1\",\"1\",\"1\",\"1\",\"0\",\"0\",\"0\",\"0\")"
+        }
+        return "function() { return new Array(\(records.joined(separator: ",")),null); }"
+    }
+
     static let smartDiagnose = """
     function() {
       function getResult()
@@ -185,6 +206,11 @@ extension Fixtures {
     var UserDevinfo = new Array(new USERDeviceNew("InternetGatewayDevice.LANDevice.1.X_HW_UserDev.1","192\\x2e168\\x2e100\\x2e10","02\\x3a00\\x3a5E\\x3a00\\x3a00\\x3a02","SSID1","DHCP","android\\x2ddhcp\\x2d14","Online","WIFI","10\\x3a43","","1","1","0","","0","59531","02\\x3a00\\x3a5E\\x3a00\\x3a00\\x3a02"),new USERDeviceNew("InternetGatewayDevice.LANDevice.1.X_HW_UserDev.2","192\\x2e168\\x2e2\\x2e2","02\\x3a00\\x3a5E\\x3a00\\x3a00\\x3a03","SSID2","DHCP","MSFT\\x205\\x2e0","Online","WIFI","0\\x3a9","Work\\x2dLaptop","1","1","0","Laptop\\x20Alias","3","85812","02\\x3a00\\x3a5E\\x3a00\\x3a00\\x3a03"),new USERDeviceNew("InternetGatewayDevice.LANDevice.1.X_HW_UserDev.3","192\\x2e168\\x2e100\\x2e23","02\\x3a00\\x3a5E\\x3a00\\x3a00\\x3a04","SSID5","DHCP","android\\x2ddhcp\\x2d16","Offline","WIFI","17\\x3a46","Tablet","1","1","0","\\x2d\\x2d","0","19139","02\\x3a00\\x3a5E\\x3a00\\x3a00\\x3a04"),null);
     """
 
+    /// `gnmtnDevices` after the laptop (`02:00:5e:00:00:03`) was renamed on the router.
+    static func renamedGnmtnDevices(laptopAlias: String) -> String {
+        gnmtnDevices.replacingOccurrences(of: "Laptop\\x20Alias", with: laptopAlias)
+    }
+
     static let gnmtnDevicesNewOnly = """
     function USERDeviceNew(Domain, IpAddr, MacAddr, Port, IpType, DevType, DevStatus, PortType, Time, HostName, IPv4Enabled, IPv6Enabled, DeviceType, UserDevAlias, UserSpecifiedDeviceType, LeaseTimeRemaining, RealMacAddr) { this.Domain = Domain; }
     var UserDevinfo = new Array(new USERDeviceNew("InternetGatewayDevice.LANDevice.1.X_HW_UserDev.9","192\\x2e168\\x2e100\\x2e50","02\\x3a00\\x3a5E\\x3a00\\x3a00\\x3a09","LAN1","DHCP","android\\x2ddhcp\\x2d15","Online","ETH","2\\x3a15","Wired\\x2dBox","1","1","0","Media\\x20Box","4","43200","02\\x3a00\\x3a5E\\x3a00\\x3a00\\x3a09"),null);
@@ -240,6 +266,13 @@ extension Fixtures {
         </script></head><body><input type="hidden" name="onttoken" id="hwonttoken" value="tok99"></body></html>
         """
     }
+
+    /// `gnmtnWlanBasic()` after SSID 2 was saved with a new name or passphrase.
+    static func editedGnmtnWlanBasic(ssid: String = "Example\\x2dSSID", password: String) -> String {
+        gnmtnWlanBasic()
+            .replacingOccurrences(of: "Example\\x2dSSID", with: ssid)
+            .replacingOccurrences(of: "pass\\x2dword\\x3b1", with: password)
+    }
 }
 
 /// Scripted router: replies by path prefix, records every request.
@@ -248,6 +281,7 @@ final class FakeTransport: OntTransport, @unchecked Sendable {
     private var routes: [(String, [String])] = []
     private var queuedErrors: [String: [Error]] = [:]
     private var failingHosts: Set<String> = []
+    private var missingPrefixes: [String] = []
     private(set) var requests: [OntRequest] = []
     private(set) var recordedRequests: [(host: String, request: OntRequest)] = []
     private(set) var resets = 0
@@ -264,6 +298,12 @@ final class FakeTransport: OntTransport, @unchecked Sendable {
     func failNext(_ prefix: String, with errors: Error...) {
         lock.lock(); defer { lock.unlock() }
         queuedErrors[prefix, default: []].append(contentsOf: errors)
+    }
+
+    /// Answer 404 for these path prefixes, like a router without those pages.
+    func missing(_ prefixes: String...) {
+        lock.lock(); defer { lock.unlock() }
+        missingPrefixes += prefixes
     }
 
     func fail(host: String) {
@@ -287,6 +327,9 @@ final class FakeTransport: OntTransport, @unchecked Sendable {
         recordedRequests.append((host: host, request: request))
         if failingHosts.contains(host) {
             throw URLError(.cannotConnectToHost)
+        }
+        if missingPrefixes.contains(where: { request.path.hasPrefix($0) }) {
+            throw OntError.pageUnavailable(request.path.components(separatedBy: "?")[0])
         }
         if let prefix = queuedErrors.keys.first(where: { request.path.hasPrefix($0) }),
            var errors = queuedErrors[prefix],

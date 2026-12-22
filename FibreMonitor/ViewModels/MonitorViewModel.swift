@@ -57,6 +57,7 @@ public final class MonitorViewModel: ObservableObject {
     @Published public private(set) var diagnosticOutput = DiagnosticOutput()
     @Published public private(set) var isDiagnosing = false
     private var diagnosticTask: Task<Void, Never>?
+    private var diagnosticID: UUID?
     @Published public private(set) var isConnected = false
     @Published public private(set) var isAuthenticated = false
     @Published public private(set) var connectionState: RouterConnectionState = .offline
@@ -66,6 +67,8 @@ public final class MonitorViewModel: ObservableObject {
     @Published public private(set) var activeSpeedTestRecord: SpeedTestRecord?
     @Published public private(set) var speedTestResetRevision = 0
     @Published public private(set) var isLiveTrafficActive = false
+    /// The router answers, but not with readable speed and usage counters.
+    @Published public private(set) var isTrafficUnavailable = false
     @Published public private(set) var isForegroundSessionReady = false
     @Published public private(set) var isRouterLoginPaused = false
     @Published public private(set) var lastUpdate: Date?
@@ -86,6 +89,7 @@ public final class MonitorViewModel: ObservableObject {
     public let settings: SettingsStore
     private var client: any RouterProvider
     private let transport: OntTransport
+    private let requestLog: RouterRequestLog
     private let networkMonitor: NetworkMonitor
     private let requiresWiFiPath: Bool
     private var reachabilityFailureCount = 0
@@ -108,10 +112,14 @@ public final class MonitorViewModel: ObservableObject {
     private var wifiMutationRefreshTask: Task<Void, Never>?
     private var lastObservedRouterConfiguration: RouterConfigurationFingerprint
     private var routerConfigurationGeneration = 0
+    /// Configuration generation in which `useFallbackHost` is trying another address.
+    private var fallbackHostGeneration: Int?
     private var didAttemptAutomaticRouterRecovery = false
     private var isWiFiRecoveryPending = false
     private let reachabilityFailureThreshold = 3
     private var lastTrafficSampleAt: Date = .distantPast
+    private var nextTrafficAttemptAt: Date = .distantPast
+    private let unavailableTrafficInterval: TimeInterval = 60
     private static let speedHistoryDefaultsKey = "linkwave.speedTest.history.v1"
     // Health, Wi-Fi and LAN come from full web pages (50-130 KB), so sync them rarely.
     private var lastPageSync: Date = .distantPast
@@ -147,12 +155,15 @@ public final class MonitorViewModel: ObservableObject {
         let networkMonitor = NetworkMonitor.shared
         self.networkMonitor = networkMonitor
         self.settings = settings
-        self.transport = transport
+        let requestLog = RouterRequestLog()
+        let loggingTransport = LoggingOntTransport(base: transport, log: requestLog)
+        self.requestLog = requestLog
+        self.transport = loggingTransport
         self.requiresWiFiPath = transport.requiresWiFiForRouterRequests
         self.client = RouterProviderFactory.make(
             profile: settings.activeProfile,
             credentials: settings.credentials,
-            transport: transport,
+            transport: loggingTransport,
             credentialsPreviouslyValidated: settings.dataUsageSummary.lastSuccessfulSyncAt != nil
         )
         self.isConnectedToWiFi = !transport.requiresWiFiForRouterRequests || networkMonitor.isConnectedToWiFi
@@ -346,6 +357,49 @@ public final class MonitorViewModel: ObservableObject {
         reconnectToSavedConfiguration(force: false)
     }
 
+    // MARK: Connection report
+
+    /// Describes how the router answered, for someone adding support for it. Doesn't log in.
+    public func makeConnectionReport() async -> String {
+        await awaitFullRefreshCompletion()
+        var loginPage: ConnectionReport.LoginPage?
+        if !isConnected, settings.isConfigured, routerRequestsAllowed {
+            do {
+                let request = OntRequest(.get, "/", ajax: false, timeoutInterval: 5)
+                let page = try await transport.send(request, host: settings.credentials.host)
+                loginPage = ConnectionReport.LoginPage(page: page)
+            } catch {
+                loginPage = ConnectionReport.LoginPage(error: error)
+            }
+        }
+
+        let status: String
+        if isConnected {
+            status = isTrafficUnavailable ? "connected, no speed or usage data" : "connected"
+        } else if isLoggedOut {
+            status = "logged out"
+        } else {
+            status = "\(connectionState)"
+        }
+        let info = Bundle.main.infoDictionary
+        let version = info?["CFBundleShortVersionString"] as? String ?? "?"
+        let build = info?["CFBundleVersion"] as? String ?? "?"
+        let profile = settings.activeProfile
+        return ConnectionReport(
+            appVersion: "\(version) (\(build))",
+            systemVersion: UIDevice.current.systemVersion,
+            routerType: (profile?.resolvedRouterType ?? .huaweiONT).title,
+            host: settings.host.isEmpty ? "no address" : settings.host,
+            usesDefaultUsername: settings.credentials.username == "root",
+            model: profile?.detectedModel,
+            mode: profile?.cfgMode,
+            status: status,
+            message: isConnected || isLoggedOut ? nil : errorMessage,
+            loginPage: loginPage,
+            requests: requestLog.entries
+        ).text
+    }
+
     // MARK: Event-driven Sync & Router Switching
 
     public func refreshIfStale(maxAge: TimeInterval = 10, force: Bool = false) async {
@@ -375,7 +429,7 @@ public final class MonitorViewModel: ObservableObject {
                 return
             }
         }
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, !isLoggedOut else { return }
         if !isForegroundSessionReady { await refreshAll(forceReauthIfNeeded: true) }
     }
 
@@ -389,6 +443,8 @@ public final class MonitorViewModel: ObservableObject {
     public func endForegroundSession() async {
         isForegroundSessionReady = false
         cancelRouterRecovery()
+        // Reading its output would log in again and keep the router's only session occupied.
+        stopDiagnostic()
         if let profile = settings.activeProfile, isConnected || lastUpdate != nil {
             RouterSnapshotCache.updateUsage(
                 summary: settings.dataUsageSummary,
@@ -512,6 +568,7 @@ public final class MonitorViewModel: ObservableObject {
               !isLiveTrafficPausedForRefresh,
               !isLiveTrafficPollInProgress,
               !isSpeedTestRunning,
+              !isTrafficUnavailable || Date() >= nextTrafficAttemptAt,
               let profileId = settings.activeProfile?.id else { return }
 
         isLiveTrafficPollInProgress = true
@@ -525,6 +582,7 @@ public final class MonitorViewModel: ObservableObject {
                   settings.activeProfile?.id == profileId,
                   routerConfigurationGeneration == generation else { return }
             acceptTraffic(sample, sampledAt: sampledAt, profileId: profileId)
+            isTrafficUnavailable = false
             isConnected = true
             isAuthenticated = true
             connectionState = .connected
@@ -534,6 +592,7 @@ public final class MonitorViewModel: ObservableObject {
                   settings.activeProfile?.id == profileId,
                   routerConfigurationGeneration == generation else { return }
             guard routerRequestsAllowed else { return }
+            nextTrafficAttemptAt = Date().addingTimeInterval(unavailableTrafficInterval)
             if let failure = await provider.routerAuthFailure() {
                 handleRouterAuthFailure(failure)
             }
@@ -590,6 +649,7 @@ public final class MonitorViewModel: ObservableObject {
                     download: downloaded,
                     upload: uploaded,
                     source: sample.cumulativeCounterSource,
+                    interface: sample.cumulativeCounterInterface,
                     for: profileId,
                     at: sampledAt
                 )
@@ -600,8 +660,11 @@ public final class MonitorViewModel: ObservableObject {
 
     /// Explicit user-triggered logout from Settings. Pauses automatic sync until Reconnect is tapped.
     public func logoutSession() async {
-        diagnosticTask?.cancel()
-        diagnosticTask = nil
+        stopDiagnostic()
+        // Results of a sync that is still running must not mark the app as connected again.
+        routerConfigurationGeneration &+= 1
+        refreshRequestedAfterCurrent = false
+        fullRefreshTask?.cancel()
         isForegroundSessionReady = false
         cancelRouterRecovery()
         isLoggedOut = true
@@ -611,6 +674,12 @@ public final class MonitorViewModel: ObservableObject {
         isRefreshing = false
         resetReachabilityFailures()
         await endLiveActivity()
+        // A speed poll that is still waiting would find its session closed and log in again.
+        while isLiveTrafficPollInProgress {
+            try? await Task.sleep(nanoseconds: 20_000_000)
+            if Task.isCancelled { break }
+        }
+        guard isLoggedOut else { return }
         await client.logout()
         Haptics.impact(.light)
         actionMessage = "Logged out of router."
@@ -620,13 +689,17 @@ public final class MonitorViewModel: ObservableObject {
         isLoggedOut = false
         connectionState = .connecting
         errorMessage = nil
-        Task { await refreshAll(forceReauthIfNeeded: true) }
+        Task {
+            // A sync cancelled by the logout may still be finishing; joining it would connect nothing.
+            await awaitFullRefreshCompletion()
+            guard !isLoggedOut else { return }
+            await refreshAll(forceReauthIfNeeded: true)
+        }
     }
 
     /// Switches to a different router profile: logs out of the old session, resets cookies & view state, and syncs the new one.
     public func switchRouter(to profile: RouterProfile) async {
-        diagnosticTask?.cancel()
-        diagnosticTask = nil
+        stopDiagnostic()
         routerConfigurationReadyForSync = false
         routerConfigurationGeneration &+= 1
         cancelRouterRecovery()
@@ -650,6 +723,7 @@ public final class MonitorViewModel: ObservableObject {
         )
         await client.switchCredentials(settings.credentials)
         routerConfigurationReadyForSync = true
+        guard !isLoggedOut else { return }
         await syncRouter()
     }
 
@@ -690,8 +764,7 @@ public final class MonitorViewModel: ObservableObject {
         let profileChanged = configuration.profileID != lastObservedRouterConfiguration.profileID
         lastObservedRouterConfiguration = configuration
 
-        diagnosticTask?.cancel()
-        diagnosticTask = nil
+        stopDiagnostic()
         routerConfigurationGeneration &+= 1
         cancelRouterRecovery()
         isRouterLoginPaused = false
@@ -745,7 +818,7 @@ public final class MonitorViewModel: ObservableObject {
                 self.routerConfigurationReadyForSync = true
                 await self.awaitFullRefreshCompletion()
                 guard generation == self.routerConfigurationGeneration else { continue }
-                if !self.isAuthenticated || !self.isConnected {
+                if !self.isLoggedOut, !self.isAuthenticated || !self.isConnected {
                     await self.refreshAll(forceReauthIfNeeded: true)
                 }
                 break
@@ -754,15 +827,15 @@ public final class MonitorViewModel: ObservableObject {
         }
     }
 
+    /// Tries another router address and saves it to the active profile only once a login there succeeds.
     public func useFallbackHost(_ fallbackHost: String = "192.168.100.1") async {
-        guard var profile = settings.activeProfile else { return }
+        guard !isTryingFallbackHost, let savedProfile = settings.activeProfile else { return }
         routerConfigurationGeneration &+= 1
+        let generation = routerConfigurationGeneration
+        fallbackHostGeneration = generation
         cancelRouterRecovery()
         isRouterLoginPaused = false
         didAttemptAutomaticRouterRecovery = false
-        profile.host = fallbackHost
-        settings.updateProfile(profile)
-        lastObservedRouterConfiguration = currentRouterConfiguration
         isLoggedOut = false
         isConnected = false
         isAuthenticated = false
@@ -771,20 +844,53 @@ public final class MonitorViewModel: ObservableObject {
         isRefreshing = false
         errorMessage = nil
         isConnectionFailure = false
-        routerConfigurationReadyForSync = false
-        client = RouterProviderFactory.make(
-            profile: settings.activeProfile,
-            credentials: settings.credentials,
+
+        // Both addresses share one cookie store, so end any attempt on the saved one first.
+        refreshRequestedAfterCurrent = false
+        fullRefreshTask?.cancel()
+        await client.suspendForNetworkLoss()
+        await awaitFullRefreshCompletion()
+        guard generation == routerConfigurationGeneration else { return }
+
+        var credentials = settings.credentials
+        credentials.host = fallbackHost
+        let candidate = RouterProviderFactory.make(
+            profile: savedProfile,
+            credentials: credentials,
             transport: transport,
             credentialsPreviouslyValidated: settings.dataUsageSummary.lastSuccessfulSyncAt != nil
         )
-        await client.switchCredentials(settings.credentials)
-        routerConfigurationReadyForSync = true
+        do {
+            try await candidate.login()
+        } catch {
+            guard generation == routerConfigurationGeneration else { return }
+            fallbackHostGeneration = nil
+            connectionState = .offline
+            guard !Self.isCancellationError(error) else { return }
+            isConnectionFailure = Self.isReachabilityError(error)
+            let reason = isConnectionFailure
+                ? "Can't reach a router at \(fallbackHost). Make sure this iPhone is on its Wi-Fi."
+                : Self.describe(error)
+            errorMessage = "\(reason) Your saved address, \(savedProfile.host), hasn't changed."
+            return
+        }
+        guard generation == routerConfigurationGeneration, var profile = settings.activeProfile else {
+            if isLoggedOut { await candidate.logout() }
+            return
+        }
+        fallbackHostGeneration = nil
+        profile.host = fallbackHost
+        settings.updateProfile(profile)
+        lastObservedRouterConfiguration = currentRouterConfiguration
+        client = candidate
         await syncRouter()
     }
 
+    /// False again as soon as another configuration change replaces the attempt.
+    private var isTryingFallbackHost: Bool { fallbackHostGeneration == routerConfigurationGeneration }
+
     public func refreshAll(forceReauthIfNeeded: Bool = true) async {
-        guard !awaitingRouterSelection else { return }
+        guard !awaitingRouterSelection, !isTryingFallbackHost else { return }
         guard routerRequestsAllowed else {
             isConnected = false
             isAuthenticated = false
@@ -799,10 +905,7 @@ public final class MonitorViewModel: ObservableObject {
 
         if let fullRefreshTask {
             await fullRefreshTask.value
-            if refreshRequestedAfterCurrent {
-                refreshRequestedAfterCurrent = false
-                await refreshAll(forceReauthIfNeeded: true)
-            }
+            await runRequestedRefresh()
             return
         }
 
@@ -821,16 +924,22 @@ public final class MonitorViewModel: ObservableObject {
                 retryPolicy: retryPolicy,
                 runID: runID
             )
+            // Cleared before anyone waiting resumes: whoever starts the requested follow-up sync
+            // must not join this finished one instead.
+            guard self.fullRefreshID == runID else { return }
+            self.fullRefreshTask = nil
+            self.fullRefreshID = nil
         }
         fullRefreshTask = task
         await task.value
-        guard fullRefreshID == runID else { return }
-        fullRefreshTask = nil
-        fullRefreshID = nil
-        if refreshRequestedAfterCurrent {
-            refreshRequestedAfterCurrent = false
-            await refreshAll(forceReauthIfNeeded: true)
-        }
+        await runRequestedRefresh()
+    }
+
+    private func runRequestedRefresh() async {
+        // A sync that replaced the finished one picks the request up when it ends.
+        guard refreshRequestedAfterCurrent, fullRefreshTask == nil else { return }
+        refreshRequestedAfterCurrent = false
+        await refreshAll(forceReauthIfNeeded: true)
     }
 
     private func performFullRefresh(
@@ -838,7 +947,7 @@ public final class MonitorViewModel: ObservableObject {
         retryPolicy: TransientRouterRetryPolicy,
         runID: UUID
     ) async {
-        guard fullRefreshID == runID else { return }
+        guard !Task.isCancelled, fullRefreshID == runID else { return }
         guard routerRequestsAllowed else { return }
         isLoggedOut = false
         resetReachabilityFailures()
@@ -941,9 +1050,10 @@ public final class MonitorViewModel: ObservableObject {
     }
 
     private func refreshAfterMutation() async {
+        guard !isLoggedOut else { return }
         lastPageSync = .distantPast
         lastLanSync = .distantPast
-        guard !isRefreshing else {
+        guard fullRefreshTask == nil else {
             refreshRequestedAfterCurrent = true
             return
         }
@@ -952,6 +1062,7 @@ public final class MonitorViewModel: ObservableObject {
 
     private func clearViewState() {
         traffic = TrafficState()
+        isTrafficUnavailable = false
         lastTrafficSampleAt = .distantPast
         blockedDevices = []
         wan = WanInfo()
@@ -1031,20 +1142,27 @@ public final class MonitorViewModel: ObservableObject {
             async let healthRead: RouterHealth? = shouldSyncPages ? try? await provider.fetchHealth() : nil
             async let lanRead: LanInfo? = shouldSyncLan ? try? await provider.fetchLan() : nil
 
-            let trafficSample = try await trafficRead
-            guard routerRequestsAllowed,
-                  syncGeneration == routerConfigurationGeneration else { return }
-            acceptTraffic(trafficSample, sampledAt: sampledAt, profileId: profileID)
-            routerResponseTimeMs = max(0, Int((ProcessInfo.processInfo.systemUptime - requestStartedAt) * 1_000))
-            // A valid WAN response proves the serialized coordinator established a session.
-            // Publish this now so every tab updates and the foreground feed starts while
-            // the less-frequent detail requests continue below.
-            isConnected = true
-            isAuthenticated = true
-            connectionState = .connected
-            isConnectionFailure = false
-            isRouterLoginPaused = false
-            isForegroundSessionReady = true
+            var trafficError: Error?
+            do {
+                let trafficSample = try await trafficRead
+                guard routerRequestsAllowed,
+                      syncGeneration == routerConfigurationGeneration else { return }
+                acceptTraffic(trafficSample, sampledAt: sampledAt, profileId: profileID)
+                isTrafficUnavailable = false
+                routerResponseTimeMs = max(0, Int((ProcessInfo.processInfo.systemUptime - requestStartedAt) * 1_000))
+                // A valid WAN response proves the serialized coordinator established a session.
+                // Publish this now so every tab updates and the foreground feed starts while
+                // the less-frequent detail requests continue below.
+                isConnected = true
+                isAuthenticated = true
+                connectionState = .connected
+                isConnectionFailure = false
+                isRouterLoginPaused = false
+                isForegroundSessionReady = true
+            } catch let error where !Self.isCancellationError(error) && !Self.isReachabilityError(error) {
+                // Firmware without readable counters still serves the other pages; they decide below.
+                trafficError = error
+            }
             if let activeId = profileID, let identity = await provider.routerIdentity() {
                 guard syncGeneration == routerConfigurationGeneration else { return }
                 settings.recordDetection(for: activeId, model: identity.model, cfgMode: identity.cfgMode)
@@ -1053,6 +1171,21 @@ public final class MonitorViewModel: ObservableObject {
                 wanRead, opticalRead, devicesRead, blockedRead, wifiRead, healthRead, lanRead
             )
             guard syncGeneration == routerConfigurationGeneration else { return }
+            if let trafficError {
+                let answers: [Bool?] = [
+                    freshDevices.map { !$0.isEmpty },
+                    freshWan.map { !$0.domain.isEmpty },
+                    freshOptical.map { $0.rxPowerDbm != nil },
+                    freshWifi.map { !$0.radios.isEmpty },
+                    freshHealth.map { !$0.model.isEmpty },
+                ]
+                guard answers.contains(true) else { throw trafficError }
+                isTrafficUnavailable = true
+                nextTrafficAttemptAt = Date().addingTimeInterval(unavailableTrafficInterval)
+                traffic.downloadMbps = 0
+                traffic.uploadMbps = 0
+                routerResponseTimeMs = nil
+            }
             if let freshWan { wan = freshWan }
             if let freshOptical { optical = freshOptical }
             if let freshDevices {
@@ -1169,10 +1302,14 @@ public final class MonitorViewModel: ObservableObject {
             connectionState = .invalidCredentials
             cancelRouterRecovery()
             errorMessage = OntError.loginRejected.errorDescription
+        case .loginNotRecognized:
+            connectionState = .invalidCredentials
+            cancelRouterRecovery()
+            errorMessage = OntError.loginNotRecognized.errorDescription
         case .temporarilyLocked(let retryAt):
             connectionState = .temporarilyLocked
             if didAttemptAutomaticRouterRecovery {
-                errorMessage = "Router login is still temporarily locked. Save the router credentials in Settings to retry."
+                errorMessage = "The router still isn't accepting logins. It may be locked after too many attempts, or use a login LinkWave doesn't know. Save the router credentials in Settings to retry, or open Settings > Connection Report."
                 cancelRouterRecovery()
             } else {
                 errorMessage = OntError.loginTemporarilyLocked.errorDescription
@@ -1359,11 +1496,14 @@ public final class MonitorViewModel: ObservableObject {
     public func startDiagnostic() {
         guard !isDiagnosing else { return }
         let mode = diagnosticMode, host = diagnosticHost, count = pingCount
+        let runID = UUID()
+        diagnosticID = runID
         isDiagnosing = true
         diagnosticOutput = DiagnosticOutput(text: "Starting \(mode.rawValue.lowercased()) to \(host)…\n")
         diagnosticTask = Task { [weak self] in
             guard let self else { return }
-            defer { self.isDiagnosing = false }
+            // A stopped run can end after the next one has started.
+            defer { if self.diagnosticID == runID { self.isDiagnosing = false } }
             do {
                 if mode == .ping {
                     try await self.client.startPing(host: host, count: count)
@@ -1375,21 +1515,28 @@ public final class MonitorViewModel: ObservableObject {
                 while !Task.isCancelled && Date() < deadline {
                     try await Task.sleep(nanoseconds: 2_000_000_000)
                     let out = mode == .ping ? try await self.client.pingOutput() : try await self.client.traceOutput()
+                    guard !Task.isCancelled else { return }
                     if !out.text.isEmpty || out.isFinished { self.diagnosticOutput = out }
                     if out.isFinished { return }
                 }
                 if !Task.isCancelled {
                     self.diagnosticOutput.status = "Stopped waiting for the router"
                 }
-            } catch is CancellationError {
             } catch {
-                self.diagnosticOutput = DiagnosticOutput(text: Self.describe(error, host: self.settings.host), status: "Error")
+                // `stopDiagnostic` has already labelled the output of a cancelled run.
+                guard !Task.isCancelled else { return }
+                if Self.isCancellationError(error) {
+                    self.diagnosticOutput.status = "Stopped"
+                } else {
+                    self.diagnosticOutput = DiagnosticOutput(text: Self.describe(error, host: self.settings.host), status: "Error")
+                }
             }
         }
     }
 
     /// Stops following the output; the router finishes the test on its own.
     public func stopDiagnostic() {
+        guard isDiagnosing else { return }
         diagnosticTask?.cancel()
         diagnosticTask = nil
         isDiagnosing = false
@@ -1530,6 +1677,7 @@ public final class MonitorViewModel: ObservableObject {
     }
 
     static func isCancellationError(_ error: Error) -> Bool {
+        if error is CancellationError { return true }
         if let url = error as? URLError, url.code == .cancelled { return true }
         let nsError = error as NSError
         return nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled
@@ -1542,6 +1690,15 @@ public final class MonitorViewModel: ObservableObject {
                 return "Can't reach the router at \(host). Make sure this iPhone is on its Wi-Fi, or try 192.168.100.1."
             }
             return "Can't reach the router. Make sure this iPhone is on its Wi-Fi."
+        }
+        if RouterRequestLog.isCertificateError(error) {
+            return "The router only offers a secure (HTTPS) page, which LinkWave can't open yet."
+        }
+        if let url = error as? URLError, url.code == .badServerResponse {
+            guard let status = (url as NSError).userInfo[URLSessionOntTransport.statusCodeKey] as? Int else {
+                return "The router refused the request."
+            }
+            return "The router refused the request (HTTP \(status))."
         }
         return error.localizedDescription
     }
