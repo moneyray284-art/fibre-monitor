@@ -1,6 +1,7 @@
 import Combine
 import Foundation
 import SwiftUI
+import UIKit
 
 @MainActor
 public final class SpeedTestCoordinator: ObservableObject {
@@ -27,7 +28,10 @@ public final class SpeedTestCoordinator: ObservableObject {
     @Published private(set) var hasCompletedRun = false
     @Published private(set) var completedRecord: SpeedTestRecord?
     @Published private(set) var errorMessage: String?
-    @Published private(set) var isRunning = false
+    /// Auto-Lock would suspend the app partway through a test, so the screen stays on while one runs.
+    @Published private(set) var isRunning = false {
+        didSet { UIApplication.shared.isIdleTimerDisabled = isRunning }
+    }
     @Published var inspectedHistoryID: UUID?
 
     private let viewModel: MonitorViewModel
@@ -127,6 +131,14 @@ public final class SpeedTestCoordinator: ObservableObject {
         activeTask?.cancel()
         completionTask?.cancel()
         restoreSnapshot()
+    }
+
+    /// iOS suspends the app soon after it leaves the screen, and a test that slept through part of
+    /// its window would save a falsely low speed.
+    func stopForBackground() {
+        guard isRunning else { return }
+        cancelSpeedTest()
+        errorMessage = "The test stopped because LinkWave left the screen. Keep it open and retry."
     }
 
     private func receive(_ update: SpeedTestProgress, runID: UUID) {

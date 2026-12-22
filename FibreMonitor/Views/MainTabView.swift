@@ -121,6 +121,7 @@ public struct MainTabView: View {
             case .inactive:
                 pauseForegroundMonitoring(logout: false)
             case .background:
+                speedTestCoordinator.stopForBackground()
                 LinkWaveBackgroundRefresh.scheduleNext()
                 pauseForegroundMonitoring(logout: true)
             default:
