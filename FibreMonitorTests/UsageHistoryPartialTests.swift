@@ -250,8 +250,7 @@ final class UsageHistoryPartialTests: XCTestCase {
         let (defaults, suite, settings, profile) = makeStore()
         defer { defaults.removePersistentDomain(forName: suite) }
 
-        // Counted samples share one time, so they all fall on today even just after midnight.
-        let now = Date()
+        let now = noonToday
         // Legacy 32-bit baseline + 500 MB downloaded today.
         settings.recordTrafficCounters(download: 3_400_000_000, upload: 1_000_000_000, for: profile.id, at: now.addingTimeInterval(-3600))
         settings.recordTrafficCounters(download: 3_900_000_000, upload: 1_050_000_000, for: profile.id, at: now)
@@ -286,7 +285,7 @@ final class UsageHistoryPartialTests: XCTestCase {
         let (defaults, suite, settings, profile) = makeStore()
         defer { defaults.removePersistentDomain(forName: suite) }
 
-        let now = Date()
+        let now = noonToday
         // Previous value happens to sit in the upper half of UInt32 (3.5 GB), then router reboots to 100 MB.
         settings.recordTrafficCounters(
             download: 3_500_000_000,
@@ -312,7 +311,7 @@ final class UsageHistoryPartialTests: XCTestCase {
         let (defaults, suite, settings, profile) = makeStore()
         defer { defaults.removePersistentDomain(forName: suite) }
 
-        let now = Date()
+        let now = noonToday
         settings.recordTrafficCounters(
             download: 3_000_000_000,
             upload: 2_600_000_000,
@@ -331,7 +330,7 @@ final class UsageHistoryPartialTests: XCTestCase {
         let (defaults, suite, settings, profile) = makeStore()
         defer { defaults.removePersistentDomain(forName: suite) }
 
-        let now = Date()
+        let now = noonToday
         settings.recordTrafficCounters(
             download: 4_294_000_000,
             upload: 1_000_000,
@@ -349,7 +348,7 @@ final class UsageHistoryPartialTests: XCTestCase {
         let (defaults, suite, settings, profile) = makeStore()
         defer { defaults.removePersistentDomain(forName: suite) }
 
-        let now = Date()
+        let now = noonToday
         settings.recordTrafficCounters(
             download: 200_000_000_000,
             upload: 5_000_000_000,
@@ -381,8 +380,7 @@ final class UsageHistoryPartialTests: XCTestCase {
         let (defaults, suite, settings, profile) = makeStore()
         defer { defaults.removePersistentDomain(forName: suite) }
 
-        // Counted samples share one time, so they all fall on today even just after midnight.
-        let now = Date()
+        let now = noonToday
         settings.recordTrafficCounters(
             download: 10_000_000_000,
             upload: 1_000_000_000,
@@ -466,8 +464,7 @@ final class UsageHistoryPartialTests: XCTestCase {
         let profile = settings.addProfile(RouterProfile.mtnTemplate(), password: "test-password")
 
         let calendar = Calendar.current
-        // The last sample is taken now, so it counts towards today even when the test runs around midnight.
-        let postResetSampleAt = Date()
+        let postResetSampleAt = noonToday
         let resetDate = postResetSampleAt.addingTimeInterval(-15)
         let today = calendar.startOfDay(for: postResetSampleAt)
         let yesterday = try XCTUnwrap(calendar.date(byAdding: .day, value: -1, to: today))
@@ -527,8 +524,7 @@ final class UsageHistoryPartialTests: XCTestCase {
         let profileA = settings.addProfile(RouterProfile.mtnTemplate(), password: "test-password-a")
         let profileB = settings.addProfile(RouterProfile.mtnTemplate(), password: "test-password-b", select: false)
 
-        // The last sample is taken now, so it counts towards today even when the test runs around midnight.
-        let secondPostResetAt = Date()
+        let secondPostResetAt = noonToday
         let firstPostResetAt = secondPostResetAt.addingTimeInterval(-10)
         let resetDate = firstPostResetAt.addingTimeInterval(-5 * 60)
         let staleSampleAt = resetDate.addingTimeInterval(-4 * 60 * 60)
@@ -552,6 +548,230 @@ final class UsageHistoryPartialTests: XCTestCase {
         XCTAssertEqual(settings.dataUsageSummary.todayUploadBytes, 400)
         XCTAssertEqual(settings.dataUsageSummary.totalDownloadBytes, 1_000)
         XCTAssertEqual(settings.dataUsageSummary.totalUploadBytes, 400)
+    }
+
+    // MARK: Usage between two readings
+
+    @MainActor
+    func testOvernightUsageIsSharedBetweenBothDays() {
+        let (defaults, suite, settings, profile) = makeStore()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        record(100_000_000_000, in: settings, for: profile, at: june(9, 20))
+        record(100_000_000_000, in: settings, for: profile, at: june(10, 0))
+        record(110_000_000_000, in: settings, for: profile, at: june(10, 21))
+        // Three of these eleven hours are before midnight.
+        record(121_000_000_000, in: settings, for: profile, at: june(11, 8))
+
+        let firstDay = usage(on: june(10, 12), in: settings)
+        XCTAssertEqual(firstDay?.downloadBytes, 13_000_000_000)
+        XCTAssertEqual(firstDay?.uploadBytes, 1_300_000_000)
+        XCTAssertEqual(firstDay?.isPartial, false)
+        XCTAssertEqual(usage(on: june(11, 12), in: settings)?.downloadBytes, 8_000_000_000)
+        XCTAssertEqual(settings.dataUsageSummary.totalDownloadBytes, 21_000_000_000)
+    }
+
+    @MainActor
+    func testADayWithoutAReadingGetsItsShareAndIsPartial() {
+        let (defaults, suite, settings, profile) = makeStore()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        record(100_000_000_000, in: settings, for: profile, at: june(9, 20))
+        record(100_000_000_000, in: settings, for: profile, at: june(10, 20))
+        record(136_000_000_000, in: settings, for: profile, at: june(12, 8))
+
+        let days = [10, 11, 12].map { usage(on: june($0, 12), in: settings) }
+        XCTAssertEqual(days.map { $0?.downloadBytes }, [4_000_000_000, 24_000_000_000, 8_000_000_000])
+        XCTAssertEqual(days.map { $0?.isPartial }, [false, true, false])
+    }
+
+    func testDaySharesFollowTheLengthOfEachDayAndAddUp() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "Australia/Sydney"))
+        func noon(_ month: Int, _ day: Int) throws -> Date {
+            try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: month, day: day, hour: 12)))
+        }
+
+        // In Sydney, April 5 has 25 hours and October 4 has 23.
+        let autumn = try UsageCalendarDay.split(49_000, from: noon(4, 4), to: noon(4, 6), calendar: calendar)
+        XCTAssertEqual(autumn.map { $0.key }, ["2026-04-04", "2026-04-05", "2026-04-06"])
+        XCTAssertEqual(autumn.map { $0.bytes }, [12_000, 25_000, 12_000])
+        let spring = try UsageCalendarDay.split(47_000, from: noon(10, 3), to: noon(10, 5), calendar: calendar)
+        XCTAssertEqual(spring.map { $0.key }, ["2026-10-03", "2026-10-04", "2026-10-05"])
+        XCTAssertEqual(spring.map { $0.bytes }, [12_000, 23_000, 12_000])
+
+        let uneven = try UsageCalendarDay.split(1_000_003, from: noon(6, 1), to: noon(6, 8), calendar: calendar)
+        XCTAssertEqual(uneven.count, 8)
+        XCTAssertEqual(uneven.reduce(0) { $0 + $1.bytes }, 1_000_003)
+
+        // Only a wrong clock goes back, or skips more than a year.
+        let afterClockChange = try UsageCalendarDay.split(500, from: noon(6, 8), to: noon(6, 1), calendar: calendar)
+        XCTAssertEqual(afterClockChange.map { $0.key }, ["2026-06-01"])
+        XCTAssertEqual(afterClockChange.map { $0.bytes }, [500])
+        let distant = try UsageCalendarDay.split(500, from: .distantPast, to: noon(6, 1), calendar: calendar)
+        XCTAssertEqual(distant.map { $0.bytes }, [500])
+    }
+
+    // MARK: Readings that aren't usage
+
+    @MainActor
+    func testLateAndSlightlyLowerReadingsAddNothing() {
+        let (defaults, suite, settings, profile) = makeStore()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let start = june(10, 12)
+        record(300_000_000_000, in: settings, for: profile, at: start)
+        record(300_010_000_000, in: settings, for: profile, at: start.addingTimeInterval(10))
+        // Taken before the last reading, and dated before or after it.
+        record(300_005_000_000, in: settings, for: profile, at: start.addingTimeInterval(9))
+        record(300_005_000_000, in: settings, for: profile, at: start.addingTimeInterval(11))
+        XCTAssertEqual(settings.dataUsageSummary.totalDownloadBytes, 10_000_000)
+
+        record(300_020_000_000, in: settings, for: profile, at: start.addingTimeInterval(20))
+        XCTAssertEqual(settings.dataUsageSummary.totalDownloadBytes, 20_000_000)
+        XCTAssertEqual(settings.dataUsageSummary.totalUploadBytes, 2_000_000)
+
+        // Soon after a restart the counters are small, so a late reading is far lower than the last one.
+        record(20_000_000, in: settings, for: profile, at: start.addingTimeInterval(3_600))
+        record(30_000_000, in: settings, for: profile, at: start.addingTimeInterval(3_610))
+        record(22_000_000, in: settings, for: profile, at: start.addingTimeInterval(3_609))
+        XCTAssertEqual(settings.dataUsageSummary.totalDownloadBytes, 50_000_000)
+    }
+
+    @MainActor
+    func testAnImpossibleJumpStartsANewBaseline() {
+        let (defaults, suite, settings, profile) = makeStore()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        record(500_000_000_000, in: settings, for: profile, at: june(9, 12))
+        let start = june(10, 12)
+        record(500_000_000_000, in: settings, for: profile, at: start)
+        XCTAssertEqual(usage(on: start, in: settings)?.isPartial, false)
+        // Another router at the same address, and back. No line carries that much in a second.
+        record(120_000_000_000, in: settings, for: profile, at: start.addingTimeInterval(1))
+        record(500_000_000_000, in: settings, for: profile, at: start.addingTimeInterval(2))
+        XCTAssertEqual(settings.dataUsageSummary.totalDownloadBytes, 0)
+        XCTAssertEqual(usage(on: start, in: settings)?.isPartial, true)
+
+        record(501_000_000_000, in: settings, for: profile, at: start.addingTimeInterval(60))
+        XCTAssertEqual(settings.dataUsageSummary.totalDownloadBytes, 1_000_000_000)
+    }
+
+    @MainActor
+    func testRecordingContinuesAfterTheClockIsSetBack() {
+        let (defaults, suite, settings, profile) = makeStore()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        record(100_000_000_000, in: settings, for: profile, at: june(12, 12))
+        record(101_000_000_000, in: settings, for: profile, at: june(10, 9))
+        record(103_000_000_000, in: settings, for: profile, at: june(10, 10))
+        XCTAssertEqual(usage(on: june(10, 12), in: settings)?.downloadBytes, 3_000_000_000)
+        XCTAssertEqual(settings.dataUsageSummary.totalDownloadBytes, 3_000_000_000)
+
+        // A lower counter can't be checked against the time that passed, so usage counts from there.
+        record(60_000_000_000, in: settings, for: profile, at: june(9, 8))
+        record(61_000_000_000, in: settings, for: profile, at: june(9, 9))
+        XCTAssertEqual(settings.dataUsageSummary.totalDownloadBytes, 4_000_000_000)
+    }
+
+    // MARK: Changing counters
+
+    @MainActor
+    func testRecordingContinuesWhenTheRouterOnlyHas32BitCountersLeft() {
+        let (defaults, suite, settings, profile) = makeStore()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        record(200_000_000_000, in: settings, for: profile, at: june(9, 8))
+        record(201_000_000_000, in: settings, for: profile, at: june(9, 18))
+        record(500_000_000, source: .wan32, in: settings, for: profile, at: june(9, 20))
+        record(1_500_000_000, source: .wan32, in: settings, for: profile, at: june(10, 8))
+        record(2_500_000_000, source: .wan32, in: settings, for: profile, at: june(10, 18))
+
+        XCTAssertEqual(settings.dataUsageSummary.totalDownloadBytes, 3_000_000_000)
+        XCTAssertEqual(settings.lastTrafficSampleDate(for: profile.id), june(10, 18))
+    }
+
+    @MainActor
+    func testAReturning64BitCounterAddsOnlyWhatTheOthersMissed() {
+        let (defaults, suite, settings, profile) = makeStore()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        record(200_000_000_000, in: settings, for: profile, at: june(9, 12))
+        record(200_000_000_000, in: settings, for: profile, at: june(10, 8))
+        record(1_000_000_000, source: .wan32, in: settings, for: profile, at: june(10, 9))
+        record(1_500_000_000, source: .wan32, in: settings, for: profile, at: june(10, 10))
+        XCTAssertEqual(settings.dataUsageSummary.totalDownloadBytes, 500_000_000)
+        XCTAssertEqual(usage(on: june(10, 12), in: settings)?.isPartial, true)
+
+        let relaunched = SettingsStore(defaults: defaults, passwordStore: InMemoryPasswordStore())
+        record(203_000_000_000, in: relaunched, for: profile, at: june(10, 11))
+        XCTAssertEqual(relaunched.dataUsageSummary.totalDownloadBytes, 3_000_000_000)
+        XCTAssertEqual(relaunched.dataUsageSummary.totalUploadBytes, 300_000_000)
+        XCTAssertEqual(usage(on: june(10, 12), in: relaunched)?.downloadBytes, 3_000_000_000)
+        XCTAssertEqual(usage(on: june(10, 12), in: relaunched)?.isPartial, false)
+    }
+
+    @MainActor
+    func testUsageOfAnotherConnectionIsNotTakenOffAReturningOne() {
+        let (defaults, suite, settings, profile) = makeStore()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let internet = "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.2.WANPPPConnection.1"
+        record(1_000_000_000, source: .wan32, interface: internet, in: settings, for: profile, at: june(10, 8))
+        record(1_100_000_000, source: .wan32, interface: internet, in: settings, for: profile, at: june(10, 9))
+        record(200_000_000, source: .wan32, in: settings, for: profile, at: june(10, 10))
+        record(700_000_000, source: .wan32, in: settings, for: profile, at: june(10, 11))
+        record(1_400_000_000, source: .wan32, interface: internet, in: settings, for: profile, at: june(10, 12))
+
+        XCTAssertEqual(settings.dataUsageSummary.totalDownloadBytes, 900_000_000)
+    }
+
+    @MainActor
+    func testA32BitCounterThatCouldHaveWrappedUnseenMarksTheDayPartial() {
+        let (defaults, suite, settings, profile) = makeStore()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        // Readings up to 12 hours apart, then 13 hours.
+        let samples = [june(9, 8), june(9, 20), june(10, 7), june(10, 19), june(11, 6), june(11, 19)]
+        for (index, date) in samples.enumerated() {
+            record(1_000_000_000 + UInt64(index) * 100_000_000, source: .wan32, in: settings, for: profile, at: date)
+        }
+
+        XCTAssertEqual(usage(on: june(10, 12), in: settings)?.isPartial, false)
+        XCTAssertEqual(usage(on: june(11, 12), in: settings)?.isPartial, true)
+    }
+
+    // MARK: Helpers
+
+    /// Records a reading with a tenth of the download as upload, so both counters move together as on a router.
+    @MainActor
+    private func record(
+        _ download: UInt64,
+        source: TrafficCounterSource = .gponOptic64,
+        interface: String? = nil,
+        in settings: SettingsStore,
+        for profile: RouterProfile,
+        at date: Date
+    ) {
+        settings.recordTrafficCounters(
+            download: download, upload: download / 10, source: source, interface: interface, for: profile.id, at: date
+        )
+    }
+
+    @MainActor
+    private func usage(on date: Date, in settings: SettingsStore) -> DailyUsagePoint? {
+        settings.dataUsageSummary.historicalDailyHistory.first {
+            Calendar.current.isDate($0.date, inSameDayAs: date)
+        }
+    }
+
+    private func june(_ day: Int, _ hour: Int) -> Date {
+        Calendar.current.date(from: DateComponents(year: 2026, month: 6, day: day, hour: hour))!
+    }
+
+    /// Samples taken up to some hours before noon still fall on today, whenever the test runs.
+    private var noonToday: Date {
+        Calendar.current.date(bySettingHour: 12, minute: 0, second: 0, of: Date())!
     }
 
     @MainActor

@@ -333,7 +333,7 @@ private struct SyncStatusCard: View {
 
             if showsSyncGapDetails {
                 LinkWaveHairlineDivider()
-                Text("The iPhone checks the router while LinkWave is active. A long gap can leave the daily split incomplete.")
+                Text("The iPhone checks the router while LinkWave is active. Usage between two checks is spread evenly over that time, so after a long gap the daily split is an estimate.")
                     .font(.caption2)
                     .linkWaveText(.secondary)
                     .transition(.opacity)

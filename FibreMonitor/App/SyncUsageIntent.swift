@@ -24,7 +24,9 @@ struct LinkWaveShortcuts: AppShortcutsProvider {
             phrases: [
                 "Sync router usage in \(.applicationName)",
                 "Update daily usage in \(.applicationName)",
-            ]
+            ],
+            shortTitle: "Sync Router Usage",
+            systemImageName: "arrow.clockwise"
         )
     }
 }

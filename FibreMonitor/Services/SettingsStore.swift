@@ -264,6 +264,8 @@ public final class SettingsStore: ObservableObject {
     private let defaults: UserDefaults
     private let sharedDefaults: UserDefaults
     private let passwordStore: PasswordStore
+    /// Decides which day is today. Tests replace it to pass midnight.
+    private let now: () -> Date
     private var usageByProfile: [String: ProfileUsage] = [:]
     private var isApplyingBatchUpdate = false
 
@@ -332,12 +334,43 @@ public final class SettingsStore: ObservableObject {
                 downloadBytes = (try? values.decodeIfPresent(UInt64.self, forKey: .downloadBytes)) ?? 0
                 uploadBytes = (try? values.decodeIfPresent(UInt64.self, forKey: .uploadBytes)) ?? 0
             }
+
+            mutating func add(_ other: Day) {
+                downloadBytes = downloadBytes.clampedSum(other.downloadBytes)
+                uploadBytes = uploadBytes.clampedSum(other.uploadBytes)
+            }
+
+            func subtracting(_ other: Day) -> Day {
+                Day(
+                    downloadBytes: downloadBytes - min(downloadBytes, other.downloadBytes),
+                    uploadBytes: uploadBytes - min(uploadBytes, other.uploadBytes)
+                )
+            }
+        }
+
+        /// A counter the router stopped reporting, kept so that its next reading can continue from here.
+        struct PausedCounter: Codable {
+            var download: UInt64
+            var upload: UInt64
+            var source: TrafficCounterSource?
+            var interface: String?
+            var sampledAt: Date?
+            /// Usage recorded since from counters of the same traffic, which this one has counted as well.
+            var usageSince = Day()
+            /// Days those counters marked partial, which the next reading of this one completes.
+            var incompleteDayKeys: [String] = []
+
+            /// WAN connections count separately, while the GPON counter covers all of them.
+            func sharesTraffic(with source: TrafficCounterSource?, interface: String?) -> Bool {
+                self.source == .gponOptic64 || source == .gponOptic64 || self.interface == interface
+            }
         }
 
         var lastDownloadCounter: UInt64?
         var lastUploadCounter: UInt64?
         var lastCounterSource: TrafficCounterSource?
         var lastCounterInterface: String?
+        var pausedCounter: PausedCounter?
         var totalDownloadBytes: UInt64 = 0
         var totalUploadBytes: UInt64 = 0
         var days: [String: Day] = [:]
@@ -354,7 +387,7 @@ public final class SettingsStore: ObservableObject {
         init() { }
 
         private enum CodingKeys: String, CodingKey {
-            case lastDownloadCounter, lastUploadCounter, lastCounterSource, lastCounterInterface
+            case lastDownloadCounter, lastUploadCounter, lastCounterSource, lastCounterInterface, pausedCounter
             case totalDownloadBytes, totalUploadBytes, days
             case chartStartDayKey, lastCounterSampleAt, lastSuccessfulSyncAt, observedDayKeys
             case incompleteDayKeys, partialTrackingVersion, lastConnectionObservationAt, connectionInterruptions
@@ -366,6 +399,7 @@ public final class SettingsStore: ObservableObject {
             lastUploadCounter = try? values.decodeIfPresent(UInt64.self, forKey: .lastUploadCounter)
             lastCounterSource = try? values.decodeIfPresent(TrafficCounterSource.self, forKey: .lastCounterSource)
             lastCounterInterface = try? values.decodeIfPresent(String.self, forKey: .lastCounterInterface)
+            pausedCounter = try? values.decodeIfPresent(PausedCounter.self, forKey: .pausedCounter)
             totalDownloadBytes = (try? values.decodeIfPresent(UInt64.self, forKey: .totalDownloadBytes)) ?? 0
             totalUploadBytes = (try? values.decodeIfPresent(UInt64.self, forKey: .totalUploadBytes)) ?? 0
             days = (try? values.decodeIfPresent([String: Day].self, forKey: .days)) ?? [:]
@@ -378,6 +412,54 @@ public final class SettingsStore: ObservableObject {
             lastConnectionObservationAt = try? values.decodeIfPresent(Date.self, forKey: .lastConnectionObservationAt)
             connectionInterruptions = try? values.decodeIfPresent([ConnectionInterruption].self, forKey: .connectionInterruptions)
         }
+
+        /// Whether a reading comes from the counter that the last one came from.
+        func isCurrentCounter(source: TrafficCounterSource?, interface: String?) -> Bool {
+            // Each WAN connection counts separately.
+            guard lastCounterInterface == interface else { return false }
+            guard let source else { return true }
+            // Older versions didn't save the source. They read the WAN page, so only the GPON counter is new.
+            guard let lastCounterSource else { return source != .gponOptic64 }
+            return source == lastCounterSource
+        }
+
+        /// Switches to the counter the router reports now, and returns it if it was paused. The one used until now
+        /// is paused in turn. Only one is kept, and a 64-bit counter comes first because 32-bit ones wrap unseen.
+        mutating func switchCounter(to source: TrafficCounterSource?, interface: String?) -> PausedCounter? {
+            var others: [PausedCounter] = []
+            if let download = lastDownloadCounter, let upload = lastUploadCounter {
+                others.append(PausedCounter(
+                    download: download,
+                    upload: upload,
+                    source: lastCounterSource,
+                    interface: lastCounterInterface,
+                    sampledAt: lastCounterSampleAt
+                ))
+            }
+            var resumed: PausedCounter?
+            if let pausedCounter {
+                if pausedCounter.source == source, pausedCounter.interface == interface {
+                    resumed = pausedCounter
+                } else {
+                    others.append(pausedCounter)
+                }
+            }
+            pausedCounter = others.first { $0.source?.is64Bit == true }
+                ?? (source?.is64Bit == true ? nil : others.first)
+            lastDownloadCounter = resumed?.download
+            lastUploadCounter = resumed?.upload
+            lastCounterSampleAt = resumed?.sampledAt
+            return resumed
+        }
+    }
+
+    /// What a reading says about the usage since the last one from the same counter.
+    private enum CounterReading {
+        case usage(ProfileUsage.Day, didRestart: Bool)
+        /// Older than the last reading, which still stands.
+        case outdated
+        /// Not comparable with the last reading. Usage counts from here.
+        case baseline
     }
 
     private struct SharedDailyUsageHistory: Codable {
@@ -434,8 +516,10 @@ public final class SettingsStore: ObservableObject {
     public init(
         defaults: UserDefaults = .standard,
         passwordStore: PasswordStore = SystemKeychainStore(),
-        sharedDefaults: UserDefaults? = nil
+        sharedDefaults: UserDefaults? = nil,
+        now: @escaping () -> Date = { Date() }
     ) {
+        self.now = now
         self.defaults = defaults
         if let sharedDefaults {
             self.sharedDefaults = sharedDefaults
@@ -766,6 +850,7 @@ public final class SettingsStore: ObservableObject {
             usage.lastUploadCounter = nil
             usage.lastCounterSource = nil
             usage.lastCounterInterface = nil
+            usage.pausedCounter = nil
             usageByProfile[updated.id.uuidString] = usage
             saveUsage()
         }
@@ -817,8 +902,8 @@ public final class SettingsStore: ObservableObject {
         usageByProfile[profileId.uuidString]?.lastCounterSampleAt
     }
 
-    /// Records cumulative WAN/GPON counters. Counter deltas can catch up after a pause, but a gap of
-    /// more than 48 hours cannot be split accurately across the affected days.
+    /// Records cumulative WAN/GPON counters. The router doesn't say when the bytes since the last reading were
+    /// used, so the days in between share them by time.
     public func recordTrafficCounters(
         download: UInt64,
         upload: UInt64,
@@ -829,29 +914,50 @@ public final class SettingsStore: ObservableObject {
     ) {
         let key = profileId.uuidString
         var usage = usageByProfile[key] ?? ProfileUsage()
-        let effectiveSource = source ?? usage.lastCounterSource
-        if let previousSource = usage.lastCounterSource,
-           previousSource.is64Bit,
-           effectiveSource == .wan32 {
-            // Never let a transient 32-bit fallback overwrite a 64-bit baseline.
-            return
-        }
-        var observedDays = Set(usage.observedDayKeys ?? Array(usage.days.keys))
-        var incompleteDays = Set(usage.incompleteDayKeys ?? [])
+        let observedDays = Set(usage.observedDayKeys ?? Array(usage.days.keys))
+        let markedDays = Set(usage.incompleteDayKeys ?? [])
+        var incompleteDays = markedDays
+        let lastReadingAt = usage.lastCounterSampleAt ?? date
+        let daysSinceReading = UsageCalendarDay.keys(from: lastReadingAt, to: date)
 
-        if let previousSample = usage.lastCounterSampleAt {
-            let calendar = Calendar.current
-            var cursor = calendar.startOfDay(for: previousSample)
-            let finalDay = calendar.startOfDay(for: date)
-            var daysMarked = 0
-            let sampleGap = date.timeIntervalSince(previousSample)
-            if cursor < finalDay && sampleGap > 48 * 60 * 60 {
-                while cursor <= finalDay && daysMarked < 367 {
-                    incompleteDays.insert(Self.dayKey(for: cursor))
-                    daysMarked += 1
-                    guard let next = calendar.date(byAdding: .day, value: 1, to: cursor) else { break }
-                    cursor = next
-                }
+        var resumed: ProfileUsage.PausedCounter?
+        if !usage.isCurrentCounter(source: source, interface: interface) {
+            resumed = usage.switchCounter(to: source, interface: interface)
+        }
+        usage.lastCounterSource = source ?? usage.lastCounterSource
+        usage.lastCounterInterface = interface
+
+        let gap = usage.lastCounterSampleAt.map { date.timeIntervalSince($0) }
+        var new = ProfileUsage.Day()
+        switch Self.compare(download: download, upload: upload, with: usage, gap: gap) {
+        case .outdated:
+            refreshDataUsageSummary()
+            return
+        case .baseline:
+            // This doesn't reveal earlier traffic, so the days since the last reading miss some.
+            incompleteDays.formUnion(daysSinceReading)
+        case let .usage(counted, didRestart):
+            new = counted.subtracting(resumed?.usageSince ?? ProfileUsage.Day())
+            usage.totalDownloadBytes = usage.totalDownloadBytes.clampedSum(new.downloadBytes)
+            usage.totalUploadBytes = usage.totalUploadBytes.clampedSum(new.uploadBytes)
+            let start = usage.lastCounterSampleAt ?? date
+            let downloads = UsageCalendarDay.split(new.downloadBytes, from: start, to: date)
+            let uploads = UsageCalendarDay.split(new.uploadBytes, from: start, to: date)
+            for (download, upload) in zip(downloads, uploads) {
+                usage.days[download.key, default: ProfileUsage.Day()].add(
+                    ProfileUsage.Day(downloadBytes: download.bytes, uploadBytes: upload.bytes)
+                )
+            }
+
+            if !didRestart, let resumed { incompleteDays.subtract(resumed.incompleteDayKeys) }
+            // Days without a reading of their own only have an estimate.
+            let daysBetween = downloads.map(\.key).dropFirst().dropLast()
+            incompleteDays.formUnion(daysBetween.filter { !observedDays.contains($0) })
+            // The split is too rough after 48 hours. A 32-bit counter can wrap unseen in much less: at 10 GB a day,
+            // a normal amount for a home, its 4.29 GB last about 10 hours.
+            let longestGap: TimeInterval = usage.lastCounterSource == .wan32 ? 12 * 60 * 60 : 48 * 60 * 60
+            if didRestart || date.timeIntervalSince(lastReadingAt) > longestGap {
+                incompleteDays.formUnion(daysSinceReading)
             }
         }
 
@@ -859,83 +965,15 @@ public final class SettingsStore: ObservableObject {
         if usage.chartStartDayKey == nil {
             usage.chartStartDayKey = usage.days.keys.min() ?? observedDays.min() ?? dayKey
         }
-        observedDays.insert(dayKey)
-        usage.lastCounterSampleAt = date
-
-        guard let previousDownload = usage.lastDownloadCounter,
-              let previousUpload = usage.lastUploadCounter else {
-            usage.lastDownloadCounter = download
-            usage.lastUploadCounter = upload
-            usage.lastCounterSource = source
-            usage.lastCounterInterface = interface
-            // The initial counter read is only a baseline; it does not reveal earlier traffic today.
-            incompleteDays.insert(dayKey)
-            usage.observedDayKeys = observedDays.sorted()
-            usage.incompleteDayKeys = incompleteDays.sorted()
-            usageByProfile[key] = usage
-            saveUsage()
-            refreshDataUsageSummary()
-            return
-        }
-
-        let counterSourceChanged: Bool
-        if let source {
-            if let previousSource = usage.lastCounterSource {
-                counterSourceChanged = previousSource != source
-            } else {
-                // Legacy saved counters came from the WAN PPP/IP endpoint. Switching to
-                // `gponOptic64` changes counter spaces (32-bit mod 2^32 -> 64-bit cumulative),
-                // so re-baseline cleanly without adding a bogus jump to today's usage.
-                counterSourceChanged = source == .gponOptic64
-            }
-        } else {
-            counterSourceChanged = false
-        }
-
-        // Each WAN connection counts separately, so another one's counters start a new baseline too.
-        if counterSourceChanged || usage.lastCounterInterface != interface {
-            usage.lastDownloadCounter = download
-            usage.lastUploadCounter = upload
-            usage.lastCounterSource = source ?? usage.lastCounterSource
-            usage.lastCounterInterface = interface
-            usage.observedDayKeys = observedDays.sorted()
-            usage.incompleteDayKeys = incompleteDays.sorted()
-            usage.partialTrackingVersion = 2
-            usageByProfile[key] = usage
-            saveUsage()
-            refreshDataUsageSummary()
-            return
-        }
-
-        // A reconnect restarts both counters together. Reading that as two 32-bit wraps would add gigabytes
-        // that were never transferred.
-        let didRestart = download < previousDownload && upload < previousUpload
-        let allow32BitWrap = (effectiveSource == nil || effectiveSource == .wan32) && !didRestart
-        let downloadDelta = Self.usageCounterDelta(previous: previousDownload, current: download, allow32BitWrap: allow32BitWrap)
-        let uploadDelta = Self.usageCounterDelta(previous: previousUpload, current: upload, allow32BitWrap: allow32BitWrap)
-        if Self.counterDidReset(previous: previousDownload, current: download, allow32BitWrap: allow32BitWrap)
-            || Self.counterDidReset(previous: previousUpload, current: upload, allow32BitWrap: allow32BitWrap) {
-            incompleteDays.insert(dayKey)
-        }
         usage.lastDownloadCounter = download
         usage.lastUploadCounter = upload
-        if let source {
-            usage.lastCounterSource = source
-        }
-        let totalDown = usage.totalDownloadBytes.addingReportingOverflow(downloadDelta)
-        let totalUp = usage.totalUploadBytes.addingReportingOverflow(uploadDelta)
-        usage.totalDownloadBytes = totalDown.overflow ? UInt64.max : totalDown.partialValue
-        usage.totalUploadBytes = totalUp.overflow ? UInt64.max : totalUp.partialValue
-
-        var day = usage.days[dayKey] ?? ProfileUsage.Day()
-        let dayDown = day.downloadBytes.addingReportingOverflow(downloadDelta)
-        let dayUp = day.uploadBytes.addingReportingOverflow(uploadDelta)
-        day.downloadBytes = dayDown.overflow ? UInt64.max : dayDown.partialValue
-        day.uploadBytes = dayUp.overflow ? UInt64.max : dayUp.partialValue
-        usage.days[dayKey] = day
-
-        usage.observedDayKeys = observedDays.sorted()
+        usage.lastCounterSampleAt = date
+        usage.observedDayKeys = observedDays.union([dayKey]).sorted()
         usage.incompleteDayKeys = incompleteDays.sorted()
+        if usage.pausedCounter?.sharesTraffic(with: usage.lastCounterSource, interface: interface) == true {
+            usage.pausedCounter?.usageSince.add(new)
+            usage.pausedCounter?.incompleteDayKeys += incompleteDays.subtracting(markedDays).sorted()
+        }
         usage.partialTrackingVersion = 2
 
         usageByProfile[key] = usage
@@ -1037,12 +1075,13 @@ public final class SettingsStore: ObservableObject {
 
         let profileKey = profileId.uuidString
         var usage = usageByProfile[profileKey] ?? ProfileUsage()
-        let todayKey = Self.dayKey(for: Date())
+        let now = self.now()
+        let todayKey = Self.dayKey(for: now)
         let monthPrefix = String(todayKey.prefix(7))
         let monthDays = usage.days.filter { $0.key.hasPrefix(monthPrefix) }.values
         var incompleteDays = Set(usage.incompleteDayKeys ?? [])
         let calendar = Calendar.current
-        let today = calendar.startOfDay(for: Date())
+        let today = calendar.startOfDay(for: now)
         var anchorChanged = false
         // Version 1 mixed first-day, counter-reset, and >=36-hour gap reasons in one set. Since
         // it did not retain the reason for each marker, discard ambiguous old markers except the
@@ -1095,7 +1134,7 @@ public final class SettingsStore: ObservableObject {
                 label: date.formatted(.dateTime.month(.abbreviated).day()),
                 downloadBytes: hasUsableReading ? day.downloadBytes : nil,
                 uploadBytes: hasUsableReading ? day.uploadBytes : nil,
-                isPartial: hasUsableReading && (incompleteDays.contains(key) || calendar.isDateInToday(date))
+                isPartial: hasUsableReading && (incompleteDays.contains(key) || key == todayKey)
             )
         }
         let historicalDayKeys = Set(usage.days.keys).union(usage.observedDayKeys ?? [])
@@ -1108,7 +1147,7 @@ public final class SettingsStore: ObservableObject {
                 label: date.formatted(.dateTime.day()),
                 downloadBytes: hasSavedCounters ? day.downloadBytes : nil,
                 uploadBytes: hasSavedCounters ? day.uploadBytes : nil,
-                isPartial: hasSavedCounters && (incompleteDays.contains(key) || calendar.isDateInToday(date))
+                isPartial: hasSavedCounters && (incompleteDays.contains(key) || key == todayKey)
             )
         }
         let nextSummary = DataUsageSummary(
@@ -1149,7 +1188,7 @@ public final class SettingsStore: ObservableObject {
         guard activeProfile?.id == profileId else { return }
         let profileKey = profileId.uuidString
         var usage = usageByProfile[profileKey] ?? ProfileUsage()
-        let key = Self.dayKey(for: Date())
+        let key = Self.dayKey(for: now())
         var day = usage.days[key] ?? ProfileUsage.Day()
         let restoredDownload = max(day.downloadBytes, downloadBytes)
         let restoredUpload = max(day.uploadBytes, uploadBytes)
@@ -1218,6 +1257,50 @@ public final class SettingsStore: ObservableObject {
             }
             usageByProfile[profileKey] = usage
         }
+    }
+
+    /// Compares a reading with the last one from the same counter. `gap` is the time between them in seconds.
+    private static func compare(
+        download: UInt64,
+        upload: UInt64,
+        with usage: ProfileUsage,
+        gap: TimeInterval?
+    ) -> CounterReading {
+        guard let lastDownload = usage.lastDownloadCounter, let lastUpload = usage.lastUploadCounter else {
+            return .baseline
+        }
+        // A reconnect restarts both counters together. Reading that as two 32-bit wraps would add gigabytes
+        // that were never transferred.
+        let bothFell = download < lastDownload && upload < lastUpload
+        let allow32BitWrap = usage.lastCounterSource?.is64Bit != true && !bothFell
+        let counted = ProfileUsage.Day(
+            downloadBytes: usageCounterDelta(previous: lastDownload, current: download, allow32BitWrap: allow32BitWrap),
+            uploadBytes: usageCounterDelta(previous: lastUpload, current: upload, allow32BitWrap: allow32BitWrap)
+        )
+        let didRestart = counterDidReset(previous: lastDownload, current: download, allow32BitWrap: allow32BitWrap)
+            || counterDidReset(previous: lastUpload, current: upload, allow32BitWrap: allow32BitWrap)
+
+        let fallen = [(last: lastDownload, now: download), (last: lastUpload, now: upload)].filter { $0.now < $0.last }
+        if !fallen.isEmpty {
+            // Requests can overlap, so a reply can arrive after a newer one. A longer step back means the clock was
+            // changed, and then nothing shows whether these are the bytes since a restart.
+            if let gap, gap < 0 { return gap > -5 * 60 ? .outdated : .baseline }
+            // A restart begins at zero. Counting a value just below the last one as that would add everything
+            // the router has ever counted.
+            let last = fallen.reduce(0) { $0 + Double($1.last) }
+            let now = fallen.reduce(0) { $0 + Double($1.now) }
+            if didRestart, now >= last * 0.99 { return .outdated }
+        }
+
+        // More than 10 Gbps isn't traffic, as in `HuaweiOntClient`. A rise gets extra time, because the router
+        // can update its counters less often than the app reads them.
+        if let gap, gap >= 0 {
+            let seconds = fallen.isEmpty ? gap + 15 : gap
+            guard Double(max(counted.downloadBytes, counted.uploadBytes)) <= seconds * 1_250_000_000 else {
+                return .baseline
+            }
+        }
+        return .usage(counted, didRestart: didRestart)
     }
 
     private static func usageCounterDelta(previous: UInt64, current: UInt64, allow32BitWrap: Bool) -> UInt64 {
@@ -1373,5 +1456,13 @@ public final class SettingsStore: ObservableObject {
     private static func cleanUsername(_ raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespaces)
         return trimmed.isEmpty ? "root" : trimmed
+    }
+}
+
+private extension UInt64 {
+    /// The sum, or the maximum instead of an overflow.
+    func clampedSum(_ other: UInt64) -> UInt64 {
+        let (total, overflow) = addingReportingOverflow(other)
+        return overflow ? .max : total
     }
 }

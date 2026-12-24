@@ -209,13 +209,69 @@ final class RouterSessionLifecycleTests: XCTestCase {
         XCTAssertEqual(loginCount(transport.router), 1)
     }
 
-    // MARK: Helpers
+    // MARK: Midnight
+
+    // The widget and the next launch take the saved usage for that of the day it was saved on.
 
     @MainActor
-    private func makeSettings(host: String = "192.168.100.1") -> SettingsStore {
+    func testBackgroundingAfterMidnightSavesNoUsageForTheNewDay() async throws {
+        var isNextDay = false
+        let vm = try await makeAppWithUsageToday(router: FakeTransport(), isNextDay: { isNextDay })
+
+        isNextDay = true
+        await vm.endForegroundSession()
+        XCTAssertEqual(RouterSnapshotCache.load()?.todayDownloadBytes, 0)
+    }
+
+    @MainActor
+    func testSyncingWithoutCountersAfterMidnightSavesNoUsageForTheNewDay() async throws {
+        var isNextDay = false
+        let router = FakeTransport()
+        let vm = try await makeAppWithUsageToday(router: router, isNextDay: { isNextDay })
+
+        isNextDay = true
+        router.missing(trafficPath)
+        await vm.refreshAll()
+        XCTAssertTrue(vm.isTrafficUnavailable)
+        XCTAssertEqual(RouterSnapshotCache.load()?.todayDownloadBytes, 0)
+    }
+
+    // MARK: Helpers
+
+    /// A connected app that has recorded 3 GB today, and whose clock can move to tomorrow.
+    @MainActor
+    private func makeAppWithUsageToday(
+        router: FakeTransport,
+        isNextDay: @escaping () -> Bool
+    ) async throws -> MonitorViewModel {
+        script(router)
+        let settings = makeSettings(now: {
+            Calendar.current.date(byAdding: .day, value: isNextDay() ? 1 : 0, to: Date())!
+        })
+        let profileID = try XCTUnwrap(settings.activeProfile?.id)
+        addTeardownBlock { @MainActor in
+            RouterSnapshotCache.clear(ifMatchingProfileID: profileID.uuidString)
+        }
+        let vm = MonitorViewModel(settings: settings, transport: router)
+        await vm.refreshAll()
+        XCTAssertTrue(vm.isConnected)
+        settings.recordTrafficCounters(
+            download: 3_000_002_000, upload: 1_000, source: .wan32, for: profileID
+        )
+        XCTAssertEqual(settings.dataUsageSummary.todayDownloadBytes, 3_000_000_000)
+        return vm
+    }
+
+    @MainActor
+    private func makeSettings(
+        host: String = "192.168.100.1",
+        now: @escaping () -> Date = { Date() }
+    ) -> SettingsStore {
         let suite = "RouterSessionLifecycleTests-\(UUID().uuidString)"
         addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
-        let settings = SettingsStore(defaults: UserDefaults(suiteName: suite)!, passwordStore: InMemoryPasswordStore())
+        let settings = SettingsStore(
+            defaults: UserDefaults(suiteName: suite)!, passwordStore: InMemoryPasswordStore(), now: now
+        )
         _ = settings.addProfile(RouterProfile(name: "Home", host: host, username: "root"), password: "secret")
         return settings
     }

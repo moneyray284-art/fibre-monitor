@@ -446,11 +446,14 @@ public final class MonitorViewModel: ObservableObject {
         // Reading its output would log in again and keep the router's only session occupied.
         stopDiagnostic()
         if let profile = settings.activeProfile, isConnected || lastUpdate != nil {
+            // The widget and the next launch read this as the usage of the day in `savedAt`.
+            let savedAt = Date()
+            settings.refreshUsageSummaryForCurrentLocalDay()
             RouterSnapshotCache.updateUsage(
                 summary: settings.dataUsageSummary,
                 routerProfileID: profile.id.uuidString,
                 routerHost: profile.host,
-                at: Date()
+                at: savedAt
             )
         }
         traffic.downloadMbps = 0
@@ -1223,6 +1226,7 @@ public final class MonitorViewModel: ObservableObject {
             }
             resetReachabilityFailures()
             lastUpdate = syncDate
+            settings.refreshUsageSummaryForCurrentLocalDay()
             RouterSnapshotCache.save(
                 rxPowerDbm: optical.rxPowerDbm,
                 routerHost: settings.activeProfile?.host,

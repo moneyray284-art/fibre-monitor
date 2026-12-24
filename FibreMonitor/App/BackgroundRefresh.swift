@@ -93,8 +93,8 @@ enum LinkWaveBackgroundRefresh {
         if UIApplication.shared.applicationState == .active,
            let lastSample = settings.lastTrafficSampleDate(for: profile.id),
            Date().timeIntervalSince(lastSample) <= 15 {
-            settings.refreshUsageSummaryForCurrentLocalDay()
             let now = Date()
+            settings.refreshUsageSummaryForCurrentLocalDay()
             let summary = settings.dataUsageSummary
             RouterSnapshotCache.updateUsage(
                 summary: summary,
