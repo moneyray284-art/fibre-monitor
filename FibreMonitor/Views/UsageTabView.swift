@@ -512,7 +512,7 @@ private struct BillingHistoryCard: View {
                         .foregroundStyle(palette.textAccent)
                 }
                 .frame(width: 34, height: 34)
-                Text("Billing History")
+                Text("Monthly Usage")
                     .font(.subheadline.weight(.bold))
                 Spacer()
                 if isCurrentMonth {
@@ -554,7 +554,7 @@ private struct BillingHistoryCard: View {
             }
 
             LinkWaveHairlineDivider()
-            Text("Only months with synced readings are stored. Tap a past cycle to load its chart.")
+            Text("Counted by your router, so your provider's figures may differ. Only months with synced readings are stored. Tap a past month to load its chart.")
                 .font(.caption2.monospacedDigit())
                 .linkWaveText(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
