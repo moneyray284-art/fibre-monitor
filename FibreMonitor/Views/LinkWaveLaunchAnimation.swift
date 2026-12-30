@@ -9,6 +9,7 @@ struct LinkWaveLaunchAnimation: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var waveProgress: CGFloat = 0
     @State private var logoIsVisible = false
+    @State private var captionIsVisible = false
     @State private var nodesArePulsing = false
     @State private var didFinish = false
 
@@ -40,30 +41,56 @@ struct LinkWaveLaunchAnimation: View {
                     value: nodesArePulsing
                 )
 
-            HStack(spacing: 14) {
-                HarmonicWaveMark(
-                    progress: waveProgress,
-                    nodesArePulsing: nodesArePulsing,
-                    color: brandColor
-                )
-                .frame(width: 58, height: 70)
-                .accessibilityHidden(true)
+            VStack(spacing: 14) {
+                HStack(spacing: 14) {
+                    HarmonicWaveMark(
+                        progress: waveProgress,
+                        nodesArePulsing: nodesArePulsing,
+                        color: brandColor
+                    )
+                    .frame(width: 58, height: 70)
+                    .accessibilityHidden(true)
 
-                LinkWaveWordmark(
-                    nodesArePulsing: nodesArePulsing,
-                    white: .white,
-                    cyan: brandColor,
-                    stemColor: brandColor
+                    LinkWaveWordmark(
+                        nodesArePulsing: nodesArePulsing,
+                        white: .white,
+                        cyan: brandColor,
+                        stemColor: brandColor
+                    )
+                }
+                .opacity(logoIsVisible ? 1 : 0)
+                .scaleEffect(logoIsVisible ? 1 : 0.94)
+                .animation(
+                    reduceMotion ? nil : .easeOut(duration: 0.34),
+                    value: logoIsVisible
+                )
+
+                VStack(spacing: 9) {
+                    Capsule()
+                        .fill(
+                            LinearGradient(
+                                colors: [.clear, brandColor.opacity(0.85), .clear],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                        )
+                        .frame(width: 44, height: 1.5)
+                        .scaleEffect(x: captionIsVisible ? 1 : 0.35, y: 1, anchor: .center)
+
+                    Text("Built for Fibre")
+                        .font(.custom("Outfit", size: 14, relativeTo: .footnote).weight(.medium))
+                        .tracking(0.35)
+                        .foregroundStyle(Color.white.opacity(0.74))
+                }
+                .opacity(captionIsVisible ? 1 : 0)
+                .offset(y: captionIsVisible ? 0 : 6)
+                .animation(
+                    reduceMotion ? nil : .easeOut(duration: 0.38),
+                    value: captionIsVisible
                 )
             }
-            .opacity(logoIsVisible ? 1 : 0)
-            .scaleEffect(logoIsVisible ? 1 : 0.94)
-            .animation(
-                reduceMotion ? nil : .easeOut(duration: 0.34),
-                value: logoIsVisible
-            )
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("LinkWave")
+            .accessibilityLabel("LinkWave. Built for Fibre")
         }
         .task {
             guard !didFinish else { return }
@@ -71,9 +98,11 @@ struct LinkWaveLaunchAnimation: View {
             if reduceMotion {
                 waveProgress = 1
                 logoIsVisible = true
+                captionIsVisible = true
             } else {
                 withAnimation(.easeInOut(duration: 0.78)) { waveProgress = 1 }
                 withAnimation(.easeOut(duration: 0.38).delay(0.18)) { logoIsVisible = true }
+                withAnimation(.easeOut(duration: 0.38).delay(0.44)) { captionIsVisible = true }
                 do { try await Task.sleep(nanoseconds: 480_000_000) } catch { return }
                 guard !Task.isCancelled else { return }
                 nodesArePulsing = true
