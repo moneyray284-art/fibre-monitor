@@ -23,7 +23,7 @@ struct RouterLaunchPickerView: View {
                 } header: {
                     Text("Saved routers")
                 } footer: {
-                    Text("Choose the router your iPhone is currently connected to. Switching logs out of any previous router session first.")
+                    Text("Choose the router your \(LinkWaveDevice.name) is currently connected to. Switching logs out of any previous router session first.")
                 }
 
                 Section {
@@ -197,7 +197,7 @@ struct RouterProfileEditorView: View {
                         Text("Enter a valid IP address or hostname without http:// (for example 192.168.2.1 or 192.168.100.1).")
                             .foregroundColor(.red)
                     } else {
-                        Text("The password is stored in this iPhone's Keychain. After several wrong passwords the router locks logins for a few minutes.")
+                        Text("The password is stored in this \(LinkWaveDevice.name)'s Keychain. After several wrong passwords the router locks logins for a few minutes.")
                     }
                 }
             }

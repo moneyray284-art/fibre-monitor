@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ThemeSettingsView: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @ObservedObject var settings: SettingsStore
     @AppStorage("linkwave_bg_pattern") private var backgroundPatternRawValue = BackgroundPatternID.waves.rawValue
     @State private var activeResetAlert: ResetAlertType?
@@ -40,7 +41,7 @@ struct ThemeSettingsView: View {
                 textColorsSection
                 resetSection
             }
-            .padding(.horizontal, 16)
+            .linkWaveAdaptiveContainer(maxWidth: 760)
             .padding(.vertical, 14)
         }
         .background { LiquidGlassBackground(isSheet: true) }
@@ -100,10 +101,16 @@ struct ThemeSettingsView: View {
         }
     }
 
+    private var backgroundPatternColumns: [GridItem] {
+        horizontalSizeClass == .regular
+            ? Array(repeating: GridItem(.flexible(), spacing: 10), count: 4)
+            : [GridItem(.flexible()), GridItem(.flexible())]
+    }
+
     private var backgroundPatternSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             sectionHeader("BACKGROUND PATTERN")
-            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
+            LazyVGrid(columns: backgroundPatternColumns, spacing: 10) {
                 ForEach(BackgroundPatternID.allCases) { pattern in
                     let isSelected = backgroundPatternRawValue == pattern.rawValue
                     Button {

@@ -97,9 +97,12 @@ jobs:
         run: |
           # Without a launch screen key iOS runs the app letterboxed (legacy mode).
           PLIST=build/Build/Products/Release-iphoneos/FibreMonitor.app/Info.plist
-          for key in UILaunchScreen NSLocalNetworkUsageDescription NSAppTransportSecurity; do
+          for key in UILaunchScreen NSLocalNetworkUsageDescription NSAppTransportSecurity "UISupportedInterfaceOrientations~ipad"; do
             /usr/libexec/PlistBuddy -c "Print :$key" "$PLIST" > /dev/null || { echo "::error::$key missing from built Info.plist"; exit 1; }
           done
+          DEVICE_FAMILIES=$(/usr/libexec/PlistBuddy -c "Print :UIDeviceFamily" "$PLIST" 2>/dev/null || true)
+          echo "$DEVICE_FAMILIES" | grep -q "1" || { echo "::error::iPhone device family (1) missing from built Info.plist"; exit 1; }
+          echo "$DEVICE_FAMILIES" | grep -q "2" || { echo "::error::iPad device family (2) missing from built Info.plist"; exit 1; }
           PRIMARY_ICON=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIcons:CFBundlePrimaryIcon:CFBundleIconName' "$PLIST" 2>/dev/null || /usr/libexec/PlistBuddy -c 'Print :CFBundleIconName' "$PLIST" 2>/dev/null || true)
           [[ -z "$PRIMARY_ICON" || "$PRIMARY_ICON" == "AppIcon" ]] || { echo "::error::Expected the untouched Classic primary icon AppIcon, found $PRIMARY_ICON"; exit 1; }
           for icon in AppIconOrange AppIconBlue AppIconPurple AppIconGreen AppIconLaunchArcs AppIconMonogramI AppIconArcsI AppIconLinkRing AppIconWavefrontW \

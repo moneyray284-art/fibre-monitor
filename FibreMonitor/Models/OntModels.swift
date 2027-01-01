@@ -390,7 +390,7 @@ public enum OntError: LocalizedError, Equatable, Sendable {
         case .badResponse(let what):
             return "Unexpected response from the router (\(what))."
         case .lastRadio:
-            return "That's the only Wi-Fi band that's on. Turning it off would disconnect every Wi-Fi device, including this iPhone."
+            return "That's the only Wi-Fi band that's on. Turning it off would disconnect every Wi-Fi device, including this device."
         case .deviceOnline:
             return "Only offline devices can be removed from the list, the same as on the router's page."
         case .invalidHost:
@@ -412,7 +412,7 @@ public enum OntError: LocalizedError, Equatable, Sendable {
         case .macFilterPolicyConflict:
             return "The router has existing access-control entries under a different policy. Clear those entries in router settings before enabling the blacklist."
         case .notConfirmed:
-            return "Sent, but the router hasn't confirmed the change yet. If this iPhone lost Wi-Fi, reconnect, then refresh to check."
+            return "Sent, but the router hasn't confirmed the change yet. If this device lost Wi-Fi, reconnect, then refresh to check."
         }
     }
 }

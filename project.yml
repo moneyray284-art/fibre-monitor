@@ -39,7 +39,8 @@ targets:
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         CODE_SIGN_STYLE: Automatic
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
-        TARGETED_DEVICE_FAMILY: "1"
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        TARGETED_DEVICE_FAMILY: "1,2"
       configs:
         Release:
           SWIFT_OPTIMIZATION_LEVEL: "-O"
@@ -57,6 +58,7 @@ targets:
         INFOPLIST_FILE: LinkWaveWidget/Info.plist
         GENERATE_INFOPLIST_FILE: false
         SKIP_INSTALL: true
+        TARGETED_DEVICE_FAMILY: "1,2"
   FibreMonitorTests:
     type: bundle.unit-test
     platform: iOS
@@ -69,6 +71,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.mattdev0.fibremonitor.tests
         GENERATE_INFOPLIST_FILE: YES
+        TARGETED_DEVICE_FAMILY: "1,2"
 schemes:
   FibreMonitor:
     build:

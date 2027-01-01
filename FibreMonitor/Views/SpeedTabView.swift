@@ -6,9 +6,18 @@ public struct SpeedTabView: View {
     @State private var selectedActivity: SpeedTestActivity?
     @State private var pulseExpanded = false
     @State private var detectSpinAngle = 0.0
+    @State private var viewportWidth: CGFloat = 0
     @Environment(\.linkWaveThemePalette) private var palette
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+
+    private var usesTwoColumnLayout: Bool {
+        horizontalSizeClass == .regular
+            && (viewportWidth == 0 ? LinkWaveDevice.isPad : viewportWidth >= 740)
+            && !coordinator.isRunning
+            && (displayedRecord != nil || !viewModel.speedHistory.isEmpty)
+    }
 
     public init(viewModel: MonitorViewModel, coordinator: SpeedTestCoordinator) {
         self.viewModel = viewModel
@@ -176,29 +185,50 @@ public struct SpeedTabView: View {
     public var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 14) {
+                VStack(spacing: usesTwoColumnLayout ? 16 : 14) {
                     topMetricsBar
-
-                    centerStageCard
 
                     if let errorMessage = coordinator.errorMessage {
                         errorBanner(errorMessage)
                     }
 
-                    connectionAndServerCard
+                    if usesTwoColumnLayout {
+                        HStack(alignment: .top, spacing: 16) {
+                            VStack(spacing: 16) {
+                                centerStageCard
+                                connectionAndServerCard
+                            }
+                            .frame(maxWidth: .infinity, alignment: .top)
 
-                    if !coordinator.isRunning, let record = displayedRecord {
-                        activityReadinessCard(for: record)
-                    }
+                            VStack(spacing: 16) {
+                                if let record = displayedRecord {
+                                    activityReadinessCard(for: record)
+                                }
+                                if !viewModel.speedHistory.isEmpty {
+                                    recentTestsCard
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .top)
+                        }
+                    } else {
+                        centerStageCard
 
-                    if !coordinator.isRunning, !viewModel.speedHistory.isEmpty {
-                        recentTestsCard
+                        connectionAndServerCard
+
+                        if !coordinator.isRunning, let record = displayedRecord {
+                            activityReadinessCard(for: record)
+                        }
+
+                        if !coordinator.isRunning, !viewModel.speedHistory.isEmpty {
+                            recentTestsCard
+                        }
                     }
                 }
-                .padding(.horizontal)
+                .linkWaveAdaptiveContainer(maxWidth: usesTwoColumnLayout ? 1040 : 680)
                 .padding(.top, 8)
                 .padding(.bottom, 28)
             }
+            .linkWaveTrackWidth($viewportWidth)
             .background { LiquidGlassBackground() }
             .liquidGlassScrollEdges()
             .alwaysScrollBounce()
@@ -464,7 +494,7 @@ public struct SpeedTabView: View {
                 secondaryColor: palette.textSecondary.color,
                 isDark: colorScheme == .dark
             )
-            .frame(height: 204)
+            .frame(height: horizontalSizeClass == .regular ? 236 : 204)
             .animation(
                 reduceMotion ? nil : .interactiveSpring(response: 0.28, dampingFraction: 0.82),
                 value: dialValue

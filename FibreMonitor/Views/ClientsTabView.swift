@@ -17,8 +17,8 @@ private enum ClientDeviceIcon {
         "008077": .printer    // Brother
     ]
 
-    static func symbol(for device: OntDevice, isThisPhone: Bool) -> String {
-        switch classify(device, isThisPhone: isThisPhone) {
+    static func symbol(for device: OntDevice, isThisPhone: Bool, isPad: Bool = false) -> String {
+        switch classify(device, isThisPhone: isThisPhone, isPad: isPad) {
         case .some(.phone): return "iphone"
         case .some(.tablet): return "ipad"
         case .some(.laptop): return "laptopcomputer"
@@ -32,8 +32,8 @@ private enum ClientDeviceIcon {
         }
     }
 
-    private static func classify(_ device: OntDevice, isThisPhone: Bool) -> Kind? {
-        if isThisPhone { return .phone }
+    private static func classify(_ device: OntDevice, isThisPhone: Bool, isPad: Bool) -> Kind? {
+        if isThisPhone { return isPad ? .tablet : .phone }
 
         let text = [device.hostName, device.routerAlias, device.dhcpVendor, device.displayName]
             .joined(separator: " ")
@@ -136,6 +136,7 @@ public struct ClientsTabView: View {
     @ObservedObject var viewModel: MonitorViewModel
     @ObservedObject private var discoveredNameStore: DiscoveredDeviceNameStore
     @Environment(\.linkWaveThemePalette) private var palette
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var searchText = ""
     @State private var selectedDevice: OntDevice?
     @State private var selectedBlockedDevice: BlockedRouterDevice?
@@ -146,6 +147,15 @@ public struct ClientsTabView: View {
     @State private var onlineSort: OnlineClientSort = .default
     @State private var pendingBlockConflictDevice: OntDevice?
     @State private var showBlockConflictAlert = false
+    @State private var viewportWidth: CGFloat = 0
+
+    private var usesWideControls: Bool {
+        horizontalSizeClass == .regular && viewportWidth >= 720
+    }
+
+    private var usesGridClientRows: Bool {
+        horizontalSizeClass == .regular && viewportWidth >= 820
+    }
 
     public init(viewModel: MonitorViewModel) {
         self.viewModel = viewModel
@@ -257,10 +267,11 @@ public struct ClientsTabView: View {
                         }
                     }
                 }
-                .padding(.horizontal)
+                .linkWaveAdaptiveContainer(maxWidth: 1040)
                 .padding(.top, 8)
                 .padding(.bottom, 24)
             }
+            .linkWaveTrackWidth($viewportWidth)
             .background { LiquidGlassBackground() }
             .liquidGlassScrollEdges()
             .alwaysScrollBounce()
@@ -470,17 +481,38 @@ public struct ClientsTabView: View {
 
     @ViewBuilder
     private func clientRows(_ devices: [OntDevice]) -> some View {
-        LazyVStack(spacing: 0) {
-            ForEach(devices) { device in
-                clientButton(for: device)
-                if device.id != devices.last?.id {
-                    LinkWaveHairlineDivider(leading: 54)
-                        .padding(.trailing, 12)
+        if usesGridClientRows {
+            LazyVGrid(
+                columns: [
+                    GridItem(.flexible(), spacing: 10, alignment: .top),
+                    GridItem(.flexible(), spacing: 10, alignment: .top)
+                ],
+                alignment: .leading,
+                spacing: 10
+            ) {
+                ForEach(devices) { device in
+                    clientButton(for: device)
+                        .background(
+                            palette.backgroundTertiary.opacity(0.32),
+                            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        )
                 }
             }
+            .padding(.horizontal, 10)
+            .padding(.bottom, 10)
+        } else {
+            LazyVStack(spacing: 0) {
+                ForEach(devices) { device in
+                    clientButton(for: device)
+                    if device.id != devices.last?.id {
+                        LinkWaveHairlineDivider(leading: 54)
+                            .padding(.trailing, 12)
+                    }
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.bottom, 8)
         }
-        .padding(.horizontal, 10)
-        .padding(.bottom, 8)
     }
 
     private func displayName(for blocked: BlockedRouterDevice) -> String {
@@ -556,31 +588,16 @@ public struct ClientsTabView: View {
 
             LinkWaveHairlineDivider()
 
-            HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass")
-                    .font(.subheadline)
-                    .foregroundStyle(palette.textSecondary.color)
-                TextField("Search name, IP, or band...", text: $searchText)
-                    .font(.subheadline)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .monospacedDigit()
-                if !searchText.isEmpty {
-                    Button {
-                        searchText = ""
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(palette.textTertiary.color)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Clear search")
+            if usesWideControls {
+                HStack(spacing: 12) {
+                    clientSearchBar
+                    clientFilterTabs
+                        .frame(maxWidth: 360)
                 }
+            } else {
+                clientSearchBar
+                clientFilterTabs
             }
-            .padding(.horizontal, 11)
-            .frame(height: 42)
-            .background(palette.backgroundTertiary.opacity(0.55), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-
-            clientFilterTabs
         }
         .padding(14)
         .linkWaveGlassCard(padding: 0)
@@ -594,6 +611,32 @@ public struct ClientsTabView: View {
             .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
             .allowsHitTesting(false)
         }
+    }
+
+    private var clientSearchBar: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.subheadline)
+                .foregroundStyle(palette.textSecondary.color)
+            TextField("Search name, IP, or band...", text: $searchText)
+                .font(.subheadline)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .monospacedDigit()
+            if !searchText.isEmpty {
+                Button {
+                    searchText = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(palette.textTertiary.color)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Clear search")
+            }
+        }
+        .padding(.horizontal, 11)
+        .frame(height: 42)
+        .background(palette.backgroundTertiary.opacity(0.55), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     private var totalOnlineCount: Int {
@@ -861,7 +904,7 @@ public struct ClientsTabView: View {
                 || d.ip.lowercased().contains(query)
                 || d.mac.lowercased().contains(query)
                 || d.port.label.lowercased().contains(query)
-                || (isThisPhone(d) && "this phone".contains(query))
+                || (isThisPhone(d) && ("this phone".contains(query) || "this ipad".contains(query) || "this device".contains(query)))
         }
     }
 }
@@ -1084,7 +1127,7 @@ private struct ClientRow: View {
     var body: some View {
         HStack(spacing: 10) {
             ZStack(alignment: .bottomTrailing) {
-                Image(systemName: ClientDeviceIcon.symbol(for: device, isThisPhone: isThisPhone))
+                Image(systemName: ClientDeviceIcon.symbol(for: device, isThisPhone: isThisPhone, isPad: LinkWaveDevice.isPad))
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(device.isOnline ? palette.textAccent : palette.textSecondary.color)
                     .frame(width: 38, height: 38)
@@ -1103,7 +1146,7 @@ private struct ClientRow: View {
 
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
-                    Text(isThisPhone && isGenericHost ? "This Phone" : displayName)
+                    Text(isThisPhone && isGenericHost ? LinkWaveDevice.thisDeviceTitle : displayName)
                         .font(.subheadline.weight(.semibold))
                         .linkWaveText(.primary)
                         .lineLimit(1)
@@ -1186,7 +1229,7 @@ private struct ClientRow: View {
     private var isGenericHost: Bool {
         guard isThisPhone else { return false }
         let normalized = displayName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return ["iphone", "unknown", "unknown device", "unknown_device", "private wi-fi device", "--", ""].contains(normalized)
+        return ["iphone", "ipad", "unknown", "unknown device", "unknown_device", "private wi-fi device", "--", ""].contains(normalized)
     }
 
     private var bandLabel: String? {
@@ -1311,7 +1354,7 @@ private struct ClientDetailSheet: View {
                         localAliasInput = viewModel.settings.alias(for: currentDevice.mac) ?? ""
                         showLocalRename = true
                     } label: {
-                        Label("Rename on This iPhone Only", systemImage: "iphone")
+                        Label("Rename on This \(LinkWaveDevice.name) Only", systemImage: LinkWaveDevice.symbolName)
                     }
 
                     if !currentDevice.isOnline {
@@ -1323,11 +1366,11 @@ private struct ClientDetailSheet: View {
                     }
                 } footer: {
                     if !canRenameOnRouter {
-                        Text("This device record cannot be renamed on the router; use Rename on This iPhone Only.")
+                        Text("This device record cannot be renamed on the router; use Rename on This \(LinkWaveDevice.name) Only.")
                     } else if !viewModel.isConnected {
                         Text("Reconnect to the router to save a name on the router.")
                     } else {
-                        Text("Rename on Router updates the alias stored on the ONT; Rename on This iPhone Only keeps a private label on this device.")
+                        Text("Rename on Router updates the alias stored on the ONT; Rename on This \(LinkWaveDevice.name) Only keeps a private label on this device.")
                     }
                 }
             }
@@ -1344,7 +1387,7 @@ private struct ClientDetailSheet: View {
         .sheet(isPresented: $showRouterRename) {
             ClientRouterRenameSheet(viewModel: viewModel, device: currentDevice)
         }
-        .alert("Rename on This iPhone Only", isPresented: $showLocalRename) {
+        .alert("Rename on This \(LinkWaveDevice.name) Only", isPresented: $showLocalRename) {
             TextField("Device name", text: $localAliasInput)
             Button("Cancel", role: .cancel) {}
             Button("Save") {
@@ -1352,7 +1395,7 @@ private struct ClientDetailSheet: View {
                 Haptics.notify(.success)
             }
         } message: {
-            Text("Saved locally on this iPhone only. Leave empty to use the router's name.")
+            Text("Saved locally on this \(LinkWaveDevice.name) only. Leave empty to use the router's name.")
         }
         .confirmationDialog(
             "Remove \(viewModel.name(for: currentDevice))?",
@@ -1431,7 +1474,7 @@ private struct ClientRouterRenameSheet: View {
                             Text(validationError)
                                 .foregroundColor(.red)
                         } else {
-                            Text("Updates UserDevAlias on the router and clears any iPhone-only nickname.")
+                            Text("Updates UserDevAlias on the router and clears any \(LinkWaveDevice.name)-only nickname.")
                         }
                     }
                 }

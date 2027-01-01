@@ -44,7 +44,7 @@ enum UsageSyncOutcome: Equatable, Sendable {
             let formatted = ByteCountFormatter.string(fromByteCount: Int64(min(totalBytes, UInt64(Int64.max))), countStyle: .decimal)
             return "Synced router usage. Today: \(formatted)."
         case .notOnWiFi:
-            return "Skipped router sync because iPhone is not on Wi-Fi."
+            return "Skipped router sync because this device is not on Wi-Fi."
         case .notConfigured:
             return "Configure a Huawei ONT router in LinkWave first."
         case .failed:

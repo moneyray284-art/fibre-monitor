@@ -73,7 +73,7 @@ public struct SettingsTabView: View {
             }
             Button("Cancel", role: .cancel) { pendingDelete = nil }
         } message: {
-            Text("This removes the profile, its Keychain password, and its saved device names from this iPhone.")
+            Text("This removes the profile, its Keychain password, and its saved device names from this \(LinkWaveDevice.name).")
         }
     }
 
@@ -484,12 +484,12 @@ public struct SettingsTabView: View {
 
     private var resetStatisticsDialogMessage: String {
         if settings.hasActiveProfileStatistics && viewModel.hasResettableSpeedTestStatistics {
-            return "Choose which local statistics to clear on this iPhone. Widget totals update immediately, and your router's internal counters are not affected."
+            return "Choose which local statistics to clear on this \(LinkWaveDevice.name). Widget totals update immediately, and your router's internal counters are not affected."
         }
         if settings.hasActiveProfileStatistics {
-            return "This clears LinkWave's recorded usage history and widget totals on this iPhone. Your router's internal counters are not affected."
+            return "This clears LinkWave's recorded usage history and widget totals on this \(LinkWaveDevice.name). Your router's internal counters are not affected."
         }
-        return "This clears your saved speed test results on this iPhone."
+        return "This clears your saved speed test results on this \(LinkWaveDevice.name)."
     }
 }
 
@@ -622,7 +622,14 @@ private struct AppIconSettingsView: View {
     @ObservedObject var settings: SettingsStore
     @ObservedObject private var appIconManager = AppIconManager.shared
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @AppStorage("linkwave.surfaceStyle") private var surfaceStyleRawValue = LinkWaveSurfaceStyle.liquidGlass.rawValue
+
+    private var iconColumns: [GridItem] {
+        horizontalSizeClass == .regular
+            ? [GridItem(.adaptive(minimum: 100), spacing: 12)]
+            : Array(repeating: GridItem(.flexible(), spacing: 10), count: 3)
+    }
 
     private var palette: ThemePalette { settings.themePalette(for: colorScheme) }
     private var surfaceStyle: LinkWaveSurfaceStyle {
@@ -650,7 +657,7 @@ private struct AppIconSettingsView: View {
             }
 
             Section("App Icon") {
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3), spacing: 10) {
+                LazyVGrid(columns: iconColumns, spacing: 10) {
                     ForEach(AppIconChoice.allCases) { choice in
                         AppIconPickerTile(
                             choice: choice,
@@ -698,7 +705,8 @@ private struct DiagnosticsScreen: View {
     var body: some View {
         ScrollView {
             DiagnosticsCard(viewModel: viewModel)
-                .padding()
+                .linkWaveAdaptiveContainer(maxWidth: 760)
+                .padding(.vertical)
         }
         .background { LiquidGlassBackground(isSheet: true) }
         .liquidGlassScrollEdges()
@@ -782,7 +790,8 @@ private struct LanScreen: View {
                     }
                 }
             }
-            .padding()
+            .linkWaveAdaptiveContainer(maxWidth: 760)
+            .padding(.vertical)
         }
         .background { LiquidGlassBackground(isSheet: true) }
         .liquidGlassScrollEdges()

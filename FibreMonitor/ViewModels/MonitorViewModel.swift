@@ -872,7 +872,7 @@ public final class MonitorViewModel: ObservableObject {
             guard !Self.isCancellationError(error) else { return }
             isConnectionFailure = Self.isReachabilityError(error)
             let reason = isConnectionFailure
-                ? "Can't reach a router at \(fallbackHost). Make sure this iPhone is on its Wi-Fi."
+                ? "Can't reach a router at \(fallbackHost). Make sure this \(LinkWaveDevice.name) is on its Wi-Fi."
                 : Self.describe(error)
             errorMessage = "\(reason) Your saved address, \(savedProfile.host), hasn't changed."
             return
@@ -1480,7 +1480,7 @@ public final class MonitorViewModel: ObservableObject {
                 isConnected = false
                 isConnectionFailure = true
                 Haptics.notify(.warning)
-                actionMessage = "Wi-Fi settings were sent. Rejoin \"\(newSsid)\" on this iPhone to reconnect."
+                actionMessage = "Wi-Fi settings were sent. Rejoin \"\(newSsid)\" on this \(LinkWaveDevice.name) to reconnect."
                 errorMessage = "Disconnected while saving Wi-Fi settings. Rejoin \"\(newSsid)\" on Wi-Fi to continue monitoring."
             } else {
                 if let updatedWifi = result.wifi { wifi = updatedWifi }
@@ -1691,9 +1691,9 @@ public final class MonitorViewModel: ObservableObject {
         if let ont = error as? OntError { return ont.errorDescription ?? "\(ont)" }
         if isReachabilityError(error) {
             if !host.isEmpty && host != "192.168.100.1" {
-                return "Can't reach the router at \(host). Make sure this iPhone is on its Wi-Fi, or try 192.168.100.1."
+                return "Can't reach the router at \(host). Make sure this \(LinkWaveDevice.name) is on its Wi-Fi, or try 192.168.100.1."
             }
-            return "Can't reach the router. Make sure this iPhone is on its Wi-Fi."
+            return "Can't reach the router. Make sure this \(LinkWaveDevice.name) is on its Wi-Fi."
         }
         if RouterRequestLog.isCertificateError(error) {
             return "The router only offers a secure (HTTPS) page, which LinkWave can't open yet."

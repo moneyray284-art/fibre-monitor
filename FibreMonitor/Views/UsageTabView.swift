@@ -88,6 +88,7 @@ public struct UsageTabView: View {
     @State private var selectedUsageDay: Date
     @State private var selectedUsageMonth: Date
     @State private var derivedData: UsageScreenDerivedData
+    @State private var viewportWidth: CGFloat = 0
 
     public init(viewModel: MonitorViewModel) {
         self.viewModel = viewModel
@@ -134,10 +135,11 @@ public struct UsageTabView: View {
                             noRouterCard
                         }
                     }
-                    .padding(.horizontal)
+                    .linkWaveAdaptiveContainer(maxWidth: 1040)
                     .padding(.top, 8)
                     .padding(.bottom, 24)
                 }
+                .linkWaveTrackWidth($viewportWidth)
             }
             .background { LiquidGlassBackground() }
             .liquidGlassScrollEdges()
@@ -191,7 +193,7 @@ public struct UsageTabView: View {
             onSelectMonth: selectUsageMonth
         )
 
-        if horizontalSizeClass == .regular {
+        if horizontalSizeClass == .regular && (viewportWidth == 0 || viewportWidth >= 700) {
             HStack(alignment: .top, spacing: 14) {
                 forecastCard.frame(maxWidth: .infinity, alignment: .top)
                 billingCard.frame(maxWidth: .infinity, alignment: .top)
@@ -333,7 +335,7 @@ private struct SyncStatusCard: View {
 
             if showsSyncGapDetails {
                 LinkWaveHairlineDivider()
-                Text("The iPhone checks the router while LinkWave is active. Usage between two checks is spread evenly over that time, so after a long gap the daily split is an estimate.")
+                Text("This \(LinkWaveDevice.name) checks the router while LinkWave is active. Usage between two checks is spread evenly over that time, so after a long gap the daily split is an estimate.")
                     .font(.caption2)
                     .linkWaveText(.secondary)
                     .transition(.opacity)

@@ -8,6 +8,7 @@ public struct WifiTabView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var pendingRadio: (radio: WifiRadio, enable: Bool)?
     @State private var activeSheet: WifiSheetRoute?
+    @State private var viewportWidth: CGFloat = 0
 
     public init(viewModel: MonitorViewModel) {
         self.viewModel = viewModel
@@ -57,10 +58,11 @@ public struct WifiTabView: View {
 
                     }
                 }
-                .padding(.horizontal)
+                .linkWaveAdaptiveContainer(maxWidth: 1040)
                 .padding(.top, 8)
                 .padding(.bottom, 24)
             }
+            .linkWaveTrackWidth($viewportWidth)
             .background { LiquidGlassBackground() }
             .liquidGlassScrollEdges()
             .alwaysScrollBounce()
@@ -89,7 +91,7 @@ public struct WifiTabView: View {
         } message: {
             if let p = pendingRadio, !p.enable {
                 if viewModel.isPhoneOnWifi {
-                    Text("This iPhone is currently on Wi-Fi. Turning off \(MonitorViewModel.bandName(p.radio.band)) will disconnect this app immediately if you're on this band. Devices on this band will disconnect and move to another band if they can.")
+                    Text("This \(LinkWaveDevice.name) is currently on Wi-Fi. Turning off \(MonitorViewModel.bandName(p.radio.band)) will disconnect this app immediately if you're on this band. Devices on this band will disconnect and move to another band if they can.")
                 } else {
                     Text("Devices on \(MonitorViewModel.bandName(p.radio.band)) will disconnect and move to another band if they can.")
                 }
@@ -193,8 +195,11 @@ public struct WifiTabView: View {
     }
 
     private var bandColumns: [GridItem] {
-        horizontalSizeClass == .regular
-            ? [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
+        (horizontalSizeClass == .regular && (viewportWidth == 0 || viewportWidth >= 700))
+            ? [
+                GridItem(.flexible(), spacing: 12, alignment: .top),
+                GridItem(.flexible(), spacing: 12, alignment: .top)
+            ]
             : [GridItem(.flexible())]
     }
 
@@ -693,7 +698,7 @@ private struct WifiQrSheet: View {
                     }
                     .padding(.vertical, 8)
 
-                    Text("Fetched live from the router and never saved on this iPhone.")
+                    Text("Fetched live from the router and never saved on this \(LinkWaveDevice.name).")
                         .font(.caption2)
                         .linkWaveText(.secondary)
                 }
@@ -891,7 +896,7 @@ private struct WifiEditSheet: View {
             } header: {
                 Text("Passphrase")
             } footer: {
-                Text("8 to 63 printable ASCII characters (\(passwordInput.count)/63). Fetched live and never saved on this iPhone.")
+                Text("8 to 63 printable ASCII characters (\(passwordInput.count)/63). Fetched live and never saved on this \(LinkWaveDevice.name).")
             }
 
             if let validationError {
@@ -999,7 +1004,7 @@ private struct WifiEditConfirmSheet: View {
                             .foregroundColor(.orange)
                         Text(
                             isPhoneOnWifi
-                                ? "When the router applies these settings, all devices on \(MonitorViewModel.bandName(band)) — including this iPhone — will disconnect immediately. You will need to rejoin \"\(newSsid)\" in Settings → Wi-Fi with the new password."
+                                ? "When the router applies these settings, all devices on \(MonitorViewModel.bandName(band)) — including this \(LinkWaveDevice.name) — will disconnect immediately. You will need to rejoin \"\(newSsid)\" in Settings → Wi-Fi with the new password."
                                 : "When the router applies these settings, every device on \(MonitorViewModel.bandName(band)) will disconnect and must rejoin \"\(newSsid)\" with the new password."
                         )
                         .font(.subheadline)

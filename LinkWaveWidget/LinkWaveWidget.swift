@@ -42,7 +42,7 @@ struct LinkWaveUsageWidget: Widget {
         }
         .configurationDisplayName("LinkWave Usage")
         .description("Router signal and usage at a glance.")
-        .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
+        .supportedFamilies([.systemSmall, .systemMedium, .systemLarge, .systemExtraLarge])
     }
 }
 
@@ -55,6 +55,7 @@ private struct UsageWidgetView: View {
                 switch family {
                 case .systemSmall: small(snapshot)
                 case .systemMedium: medium(snapshot)
+                case .systemExtraLarge: extraLarge(snapshot)
                 default: large(snapshot)
                 }
             } else { VStack(spacing: 6) { Image(systemName: "wifi"); Text("Open LinkWave to sync router").multilineTextAlignment(.center) } }
@@ -194,6 +195,60 @@ private struct UsageWidgetView: View {
                         .minimumScaleFactor(0.8)
                 }
             }
+        }
+    }
+
+    private func extraLarge(_ s: RouterSnapshot) -> some View {
+        let today = todayUsage(s)
+        let sameMonth = isSameMonth(s.updatedAt)
+        let monthTotal = sameMonth ? s.monthTotalBytes : 0
+        let dailyAvg = sameMonth ? s.dailyAverageBytes : nil
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .center, spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(s.routerName ?? "LinkWave").font(.title3.weight(.bold)).lineLimit(1)
+                    Text(s.routerModel ?? s.routerHost ?? "Router").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer(minLength: 8)
+                rxBadge(s)
+                Label("\(s.onlineClientCount) online", systemImage: "person.2")
+                    .font(.caption)
+                    .fixedSize()
+                if let up = s.pppoeUptimeSeconds {
+                    Label("WAN " + uptime(up), systemImage: "network")
+                        .font(.caption)
+                        .fixedSize()
+                }
+                updatedLabel(s.updatedAt)
+            }
+            Divider()
+            HStack(spacing: 16) {
+                usageCard(
+                    "Today",
+                    bytes: today.total,
+                    detail: "↓ " + today.down.formatted(.byteCount(style: .file)) + "  ↑ " + today.up.formatted(.byteCount(style: .file))
+                )
+                Divider()
+                usageCard(
+                    "This month",
+                    bytes: monthTotal,
+                    detail: dailyAvg.map { "Avg " + $0.formatted(.byteCount(style: .file)) + "/day" } ?? "Usage"
+                )
+                Divider()
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Devices").font(.caption).foregroundStyle(.secondary)
+                    Text("\(s.onlineClientCount) online")
+                        .font(.system(size: 21, weight: .bold, design: .rounded))
+                        .minimumScaleFactor(0.65)
+                        .lineLimit(1)
+                    Text(s.offlineClientCount.map { "\($0) offline" } ?? "Connected devices")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            Spacer(minLength: 0)
         }
     }
     private func usageCard(_ title: String, bytes: UInt64, detail: String) -> some View {

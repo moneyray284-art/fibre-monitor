@@ -6,7 +6,13 @@ public struct DashboardView: View {
     @ObservedObject var settings: SettingsStore
     @State private var showSettings = false
     @State private var showConnectionDiagnosis = false
+    @State private var viewportWidth: CGFloat = 0
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+
+    private var usesTwoColumnLayout: Bool {
+        horizontalSizeClass == .regular && (viewportWidth == 0 ? LinkWaveDevice.isPad : viewportWidth >= 720)
+    }
 
     public init(viewModel: MonitorViewModel, speedTestCoordinator: SpeedTestCoordinator) {
         self.viewModel = viewModel
@@ -17,76 +23,43 @@ public struct DashboardView: View {
     public var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 14) {
+                VStack(spacing: usesTwoColumnLayout ? 16 : 14) {
                     if !settings.isConfigured {
                         NoRouterCard {
                             showSettings = true
                         }
+                        .frame(maxWidth: horizontalSizeClass == .regular ? 540 : .infinity)
                     } else {
-                        RouterHeaderCard(
-                            viewModel: viewModel,
-                            settings: settings,
-                            testDownloadMbps: speedTestCoordinator.liveDownloadMbps,
-                            testUploadMbps: speedTestCoordinator.liveUploadMbps,
-                            testPhase: speedTestCoordinator.phase == .idle ? nil : speedTestCoordinator.phase
-                        )
+                        if usesTwoColumnLayout {
+                            statusBanners
 
-                        if !viewModel.isConnectedToWiFi {
-                            NetworkStatusBanner(
-                                message: "Not connected to Wi-Fi — turn on Wi-Fi to connect to your router",
-                                symbol: "wifi.slash"
-                            )
-                        } else if !viewModel.hasInternetPath {
-                            NetworkStatusBanner(
-                                message: "Wi-Fi is connected, but no internet path is available",
-                                symbol: "network"
-                            )
-                        }
-
-                        if viewModel.isTrafficUnavailable, viewModel.isConnected {
-                            NetworkStatusBanner(
-                                message: "Connected, but this router isn't sharing its live speed and data usage",
-                                symbol: "speedometer"
-                            )
-                        }
-
-                        if let err = viewModel.errorMessage, !viewModel.isLoggedOut, viewModel.isConnectedToWiFi {
-                            ErrorBanner(
-                                message: err,
-                                suggestFallback: viewModel.shouldSuggestFallbackHost,
-                                onTryFallback: { Task { await viewModel.useFallbackHost() } },
-                                openSettings: { showSettings = true }
-                            )
-                        }
-
-                        HomeSummaryRow(
-                            summary: settings.dataUsageSummary,
-                            onlineCount: viewModel.homeOnlineDeviceCount,
-                            offlineCount: viewModel.homeOfflineDeviceCount,
-                            openUsage: { viewModel.selectedTab = .usage },
-                            openClients: { viewModel.selectedTab = .clients }
-                        )
-                        HomeSpeedTestSummaryCard(
-                            viewModel: viewModel,
-                            coordinator: speedTestCoordinator,
-                            openSpeedTab: { viewModel.selectedTab = .speed },
-                            quickRunTest: {
-                                viewModel.selectedTab = .speed
-                                if !speedTestCoordinator.isRunning {
-                                    speedTestCoordinator.startSpeedTest()
+                            HStack(alignment: .top, spacing: 16) {
+                                VStack(spacing: 16) {
+                                    routerHeaderCard
+                                    connectionCheckCard
                                 }
+                                .frame(maxWidth: .infinity, alignment: .top)
+
+                                VStack(spacing: 16) {
+                                    homeSummaryRow
+                                    homeSpeedTestSummaryCard
+                                }
+                                .frame(maxWidth: .infinity, alignment: .top)
                             }
-                        )
-                        ConnectionCheckCard(
-                            diagnosis: connectionDiagnosis,
-                            openDiagnosis: { showConnectionDiagnosis = true }
-                        )
+                        } else {
+                            routerHeaderCard
+                            statusBanners
+                            homeSummaryRow
+                            homeSpeedTestSummaryCard
+                            connectionCheckCard
+                        }
                     }
                 }
-                .padding(.horizontal)
+                .linkWaveAdaptiveContainer(maxWidth: 1040)
                 .padding(.top, 8)
                 .padding(.bottom, 24)
             }
+            .linkWaveTrackWidth($viewportWidth)
             .background { LiquidGlassBackground() }
             .liquidGlassScrollEdges()
             .alwaysScrollBounce()
@@ -134,6 +107,78 @@ public struct DashboardView: View {
                 if !isPresented { viewModel.settingsDidDismiss() }
             }
         }
+    }
+
+    private var routerHeaderCard: some View {
+        RouterHeaderCard(
+            viewModel: viewModel,
+            settings: settings,
+            testDownloadMbps: speedTestCoordinator.liveDownloadMbps,
+            testUploadMbps: speedTestCoordinator.liveUploadMbps,
+            testPhase: speedTestCoordinator.phase == .idle ? nil : speedTestCoordinator.phase
+        )
+    }
+
+    @ViewBuilder
+    private var statusBanners: some View {
+        if !viewModel.isConnectedToWiFi {
+            NetworkStatusBanner(
+                message: "Not connected to Wi-Fi — turn on Wi-Fi to connect to your router",
+                symbol: "wifi.slash"
+            )
+        } else if !viewModel.hasInternetPath {
+            NetworkStatusBanner(
+                message: "Wi-Fi is connected, but no internet path is available",
+                symbol: "network"
+            )
+        }
+
+        if viewModel.isTrafficUnavailable, viewModel.isConnected {
+            NetworkStatusBanner(
+                message: "Connected, but this router isn't sharing its live speed and data usage",
+                symbol: "speedometer"
+            )
+        }
+
+        if let err = viewModel.errorMessage, !viewModel.isLoggedOut, viewModel.isConnectedToWiFi {
+            ErrorBanner(
+                message: err,
+                suggestFallback: viewModel.shouldSuggestFallbackHost,
+                onTryFallback: { Task { await viewModel.useFallbackHost() } },
+                openSettings: { showSettings = true }
+            )
+        }
+    }
+
+    private var homeSummaryRow: some View {
+        HomeSummaryRow(
+            summary: settings.dataUsageSummary,
+            onlineCount: viewModel.homeOnlineDeviceCount,
+            offlineCount: viewModel.homeOfflineDeviceCount,
+            openUsage: { viewModel.selectedTab = .usage },
+            openClients: { viewModel.selectedTab = .clients }
+        )
+    }
+
+    private var homeSpeedTestSummaryCard: some View {
+        HomeSpeedTestSummaryCard(
+            viewModel: viewModel,
+            coordinator: speedTestCoordinator,
+            openSpeedTab: { viewModel.selectedTab = .speed },
+            quickRunTest: {
+                viewModel.selectedTab = .speed
+                if !speedTestCoordinator.isRunning {
+                    speedTestCoordinator.startSpeedTest()
+                }
+            }
+        )
+    }
+
+    private var connectionCheckCard: some View {
+        ConnectionCheckCard(
+            diagnosis: connectionDiagnosis,
+            openDiagnosis: { showConnectionDiagnosis = true }
+        )
     }
 
     private var connectionDiagnosis: ConnectionDiagnosis {

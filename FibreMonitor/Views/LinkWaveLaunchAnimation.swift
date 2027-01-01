@@ -7,7 +7,13 @@ struct LinkWaveLaunchAnimation: View {
     let onFinished: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var waveProgress: CGFloat = 0
+
+    private var isLargeCanvas: Bool {
+        horizontalSizeClass == .regular && verticalSizeClass == .regular
+    }
     @State private var logoIsVisible = false
     @State private var captionIsVisible = false
     @State private var nodesArePulsing = false
@@ -27,13 +33,13 @@ struct LinkWaveLaunchAnimation: View {
             Circle()
                 .fill(
                     RadialGradient(
-                    colors: [brandColor.opacity(0.2), brandColor.opacity(0.035), .clear],
+                        colors: [brandColor.opacity(0.2), brandColor.opacity(0.035), .clear],
                         center: .center,
                         startRadius: 0,
-                        endRadius: 140
+                        endRadius: isLargeCanvas ? 180 : 140
                     )
                 )
-                .frame(width: 280, height: 280)
+                .frame(width: isLargeCanvas ? 360 : 280, height: isLargeCanvas ? 360 : 280)
                 .scaleEffect(nodesArePulsing ? 1.08 : 0.92)
                 .opacity(logoIsVisible ? 1 : 0.42)
                 .animation(
@@ -89,6 +95,7 @@ struct LinkWaveLaunchAnimation: View {
                     value: captionIsVisible
                 )
             }
+            .scaleEffect(isLargeCanvas ? 1.15 : 1.0)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("LinkWave. Built for Fibre")
         }
